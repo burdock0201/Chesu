@@ -9,6 +9,7 @@ COPY apps/server/package.json apps/server/package.json
 
 RUN pnpm install --frozen-lockfile --filter @chesu/server...
 
+COPY tsconfig.base.json ./
 COPY packages/engine packages/engine
 COPY packages/protocol packages/protocol
 COPY apps/server apps/server
@@ -26,7 +27,6 @@ ENV PORT=8787
 COPY --from=builder /app/package.json /app/pnpm-workspace.yaml ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages/engine/package.json ./packages/engine/package.json
-COPY --from=builder /app/packages/engine/node_modules ./packages/engine/node_modules
 COPY --from=builder /app/packages/engine/dist ./packages/engine/dist
 COPY --from=builder /app/packages/protocol/package.json ./packages/protocol/package.json
 COPY --from=builder /app/packages/protocol/dist ./packages/protocol/dist
