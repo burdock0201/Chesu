@@ -1,0 +1,24 @@
+{
+  "name": "chesu-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n SERVER,CLIENT -c yellow,cyan \"pnpm dev:server\" \"pnpm dev:web\"",
+    "dev:desktop": "concurrently -k -n SERVER,TAURI -c yellow,green \"pnpm dev:server\" \"pnpm --filter @chesu/client tauri dev\"",
+    "dev:server": "pnpm --filter @chesu/server dev",
+    "dev:web": "pnpm --filter @chesu/client dev:web",
+    "test": "pnpm --filter @chesu/engine test",
+    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm --filter @chesu/engine build && pnpm --filter @chesu/protocol build && pnpm --filter @chesu/server build && pnpm --filter @chesu/client build:web",
+    "build:exe": "pnpm --filter @chesu/client tauri build",
+    "smoke:ws": "node scripts/smoke-ws.mjs",
+    "release:config": "node scripts/configure-release.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3",
+    "ws": "^8.18.0"
+  }
+}

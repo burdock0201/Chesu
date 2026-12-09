@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko" data-surface="gray" data-board="walnut">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chesu</title>
+    <script>
+      try {
+        var s = localStorage.getItem('chesu_surface_v2');
+        var b = localStorage.getItem('chesu_board');
+        if (s === 'gray' || s === 'light' || s === 'dark') document.documentElement.dataset.surface = s;
+        if (b === 'walnut' || b === 'sage' || b === 'slate') document.documentElement.dataset.board = b;
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

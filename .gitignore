@@ -1,0 +1,8 @@
+node_modules/
+dist/
+apps/client/src-tauri/target/
+.env
+.env.*
+*.key
+*.pem
+.DS_Store

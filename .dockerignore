@@ -1,0 +1,8 @@
+node_modules
+apps/client
+scripts
+.git
+dist
+*.log
+*.key
+*.pem
