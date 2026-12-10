@@ -1553,6 +1553,8 @@ export const App: React.FC = () => {
         onToggleAutoFlipLocal={() => setAutoFlipLocal((v) => !v)}
         onCheckUpdates={() => void runUpdateCheck({ silent: false })}
       />
+        </div>
+      )}
 
       <UpdateModal
         open={updateModalOpen}
@@ -1568,8 +1570,6 @@ export const App: React.FC = () => {
           setUpdateMandatory(false);
         }}
       />
-        </div>
-      )}
 
       <div
         id="crtTransitionOverlay"
