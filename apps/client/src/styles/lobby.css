@@ -1358,7 +1358,7 @@
   inset: 0;
   background: radial-gradient(ellipse 80% 74% at 50% 45%, #f7f4ec 0%, #e1dcd2 60%, #c0bbb0 100%);
   opacity: 0;
-  transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), filter 280ms cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
 }
 
@@ -1377,37 +1377,35 @@
   z-index: 4;
 }
 
-.chesu-lobby .crt-unit.is-lit .crt-ignition-flash {
-  animation: animCrtFlash 240ms cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
-}
-
-/* Channel tuning static flick */
-.chesu-lobby .crt-tune-static {
+/* Soft brightness bloom when selecting a mode (does NOT replay hero animation) */
+.chesu-lobby .crt-select-bloom {
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
   z-index: 9;
-  background: repeating-linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0.65) 0px,
-    rgba(255, 255, 255, 0.65) 2px,
-    transparent 2px,
-    transparent 9px,
-    rgba(0, 0, 0, 0.5) 9px,
-    rgba(0, 0, 0, 0.5) 12px
-  );
+  background: radial-gradient(ellipse 88% 82% at 50% 48%, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.22) 100%);
+  mix-blend-mode: screen;
 }
 
-@keyframes animCrtTune {
-  0% { opacity: 0.78; transform: translateY(0); }
-  33% { opacity: 0.45; transform: translateY(4px); }
-  66% { opacity: 0.65; transform: translateY(-3px); }
-  100% { opacity: 0; transform: translateY(0); }
+@keyframes animSelectBloom {
+  0% { opacity: 0; }
+  26% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
-.chesu-lobby .crt-unit.is-tuned .crt-tune-static {
-  animation: animCrtTune 220ms steps(3, end) 1;
+@keyframes animSelectBrighten {
+  0% { filter: brightness(1); }
+  26% { filter: brightness(1.38); }
+  100% { filter: brightness(1); }
+}
+
+.chesu-lobby .crt-unit.is-select-flash .crt-select-bloom {
+  animation: animSelectBloom 340ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.chesu-lobby .crt-unit.is-select-flash:not(.is-preview) .crt-diorama {
+  animation: animSelectBrighten 340ms cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
 .chesu-lobby .crt-diorama {
@@ -1415,12 +1413,33 @@
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 160ms ease;
+  transition: opacity 160ms ease, filter 280ms cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 1;
 }
 
 .chesu-lobby .crt-unit.is-lit .crt-diorama {
   opacity: 1;
+}
+
+/* Unselected hover preview: dimmed monochrome CRT */
+.chesu-lobby .crt-unit.is-preview .crt-diorama,
+.chesu-lobby .crt-unit.is-preview .crt-phosphor-bg,
+.chesu-lobby .crt-unit.is-preview .crt-label {
+  filter: grayscale(1) brightness(0.66) contrast(1.06);
+}
+
+.chesu-lobby .crt-unit.is-preview .crt-glass-overlay {
+  opacity: 0.56;
+}
+
+.chesu-lobby .crt-unit.is-preview .crt-rim-path {
+  stroke: rgba(215, 220, 228, 0.44);
+  stroke-width: 1.6;
+}
+
+.chesu-lobby .crt-unit.is-preview .crt-ignition-flash {
+  opacity: 0;
+  animation: none;
 }
 
 .chesu-lobby .desk-stage[data-match-phase='searching'] .crt-diorama,
@@ -1580,8 +1599,8 @@
   transition: opacity 180ms ease;
 }
 
-.chesu-lobby .crt-unit.is-lit .crt-glass-overlay {
-  opacity: 0.34;
+.chesu-lobby .crt-unit.is-lit:not(.is-preview) .crt-glass-overlay {
+  opacity: 0.32;
 }
 
 .chesu-lobby .crt-rim-svg {
@@ -1602,7 +1621,7 @@
   transition: stroke 160ms ease;
 }
 
-.chesu-lobby .crt-unit.is-lit .crt-rim-path,
+.chesu-lobby .crt-unit.is-lit:not(.is-preview) .crt-rim-path,
 .chesu-lobby .desk-stage[data-match-phase='found'] .crt-unit.is-found-lit .crt-rim-path {
   stroke: rgba(255, 255, 255, 0.86);
   stroke-width: 2;
@@ -1624,7 +1643,7 @@
   border-left: 3px solid transparent;
   border-radius: 2px;
   background: transparent;
-  transition: background-color 180ms ease, border-left-color 180ms ease, opacity 160ms ease;
+  transition: background-color 180ms ease, border-left-color 180ms ease, opacity 160ms ease, filter 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .chesu-lobby .desk-stage[data-match-phase='searching'] .crt-label,
@@ -1888,6 +1907,10 @@
   transition: background-color 180ms ease;
 }
 
+.chesu-lobby .mode-action-panel[data-selected-mode='none'] .console-accent-bar {
+  background: #3b4049;
+}
+
 .chesu-lobby .mode-action-panel[data-selected-mode='classic'] .console-accent-bar {
   background: #c8964e;
 }
@@ -1908,6 +1931,11 @@
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--lobby-ink);
+  transition: color 160ms ease;
+}
+
+.chesu-lobby .mode-action-panel[data-selected-mode='none'] .action-head-title {
+  color: var(--lobby-ink-soft);
 }
 
 .chesu-lobby .console-local-pill {
@@ -2199,6 +2227,16 @@
   align-items: center;
   justify-content: center;
   padding: 2px;
+}
+
+.chesu-lobby .mini-sq svg,
+.chesu-lobby .mini-sq .piece-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  user-select: none;
 }
 
 .chesu-lobby .preview-meta {

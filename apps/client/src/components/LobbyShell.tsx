@@ -11,7 +11,7 @@ import type { UpdateState } from '../net/updater.js';
 import type { WsConnectionStatus } from '../net/wsClient.js';
 import { sanitizeProfileId, type PlayerProfileData } from '../state/profileStore.js';
 import { MonolithPiece } from './MonolithPiece.js';
-import type { PieceSetId } from './PieceSvg.js';
+import { PieceSvg, type PieceSetId } from './PieceSvg.js';
 import type { BoardThemeId, SurfaceMode } from './SettingsPopover.js';
 
 export type LobbyView = 'main' | 'play' | 'codex' | 'settings';
@@ -203,15 +203,20 @@ function RawMonolithBody({
   fillL: string;
   fillR: string;
   fillC: string;
-  stroke: string;
-  strokeWidth: number;
+  stroke?: string;
+  strokeWidth?: number;
 }) {
-  const common = {
-    stroke,
-    strokeWidth,
-    strokeLinejoin: 'round' as const,
-    strokeLinecap: 'round' as const,
-  };
+  const common =
+    stroke && stroke !== 'none'
+      ? {
+          stroke,
+          strokeWidth: strokeWidth ?? 2,
+          strokeLinejoin: 'round' as const,
+          strokeLinecap: 'round' as const,
+        }
+      : {
+          stroke: 'none' as const,
+        };
   if (type === 'P') {
     return (
       <g {...common}>
@@ -277,10 +282,11 @@ function RawMonolithBody({
   );
 }
 
-const MiniBoardPreview: React.FC<{ boardTheme: BoardThemeId; surface: SurfaceMode }> = ({
-  boardTheme,
-  surface,
-}) => {
+const MiniBoardPreview: React.FC<{
+  boardTheme: BoardThemeId;
+  surface: SurfaceMode;
+  pieceSet: PieceSetId;
+}> = ({ boardTheme, surface, pieceSet }) => {
   const palette = BOARD_PALETTES[boardTheme];
   const surf = SURFACE_PALETTES[surface];
   const layout: Record<number, { owner: Color; type: PieceType }> = {
@@ -306,7 +312,7 @@ const MiniBoardPreview: React.FC<{ boardTheme: BoardThemeId; surface: SurfaceMod
               style={{ backgroundColor: isLight ? palette.light : palette.dark }}
             >
               {piece && (
-                <MonolithPiece owner={piece.owner} type={piece.type} />
+                <PieceSvg pieceSet={pieceSet} owner={piece.owner} type={piece.type} />
               )}
             </div>
           );
@@ -323,7 +329,7 @@ const MiniBoardPreview: React.FC<{ boardTheme: BoardThemeId; surface: SurfaceMod
         </div>
         <div className="preview-meta-row">
           <span>기물</span>
-          <strong>모놀리스</strong>
+          <strong>{PIECE_LABELS_MAP[pieceSet]}</strong>
         </div>
       </div>
     </div>
@@ -381,10 +387,11 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
   });
 
   // 1F Desk Mode State
-  const [selectedMode, setSelectedMode] = useState<ModeChoice>('augment');
+  const [selectedMode, setSelectedMode] = useState<ModeChoice | null>(null);
   const [localEnabled, setLocalEnabled] = useState(false);
   const [hoverMode, setHoverMode] = useState<DeskMode | null>(null);
-  const [tunedMode, setTunedMode] = useState<DeskMode | null>(null);
+  const [flashMode, setFlashMode] = useState<DeskMode | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
   const [dialDeg, setDialDeg] = useState<Record<DeskMode, number>>({
     augment: 0,
     classic: 0,
@@ -953,13 +960,29 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
       clearMatchTimers();
       clearLightTimers();
       clearBurstTimers();
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
       if (elevRafRef.current) cancelAnimationFrame(elevRafRef.current);
       if (pitchRafRef.current) cancelAnimationFrame(pitchRafRef.current);
     };
   }, [clearBurstTimers, clearLightTimers, clearMatchTimers]);
 
   const activeEngineModeId =
-    selectedMode === 'augment' ? 'classic-king-capture' : 'classic-standard';
+    selectedMode === 'classic' ? 'classic-standard' : 'classic-king-capture';
+
+  const triggerSelectFlash = useCallback((m: DeskMode) => {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    setFlashMode(null);
+    window.requestAnimationFrame(() => {
+      setFlashMode(m);
+      flashTimerRef.current = window.setTimeout(() => {
+        setFlashMode((cur) => (cur === m ? null : cur));
+        flashTimerRef.current = null;
+      }, 340);
+    });
+  }, []);
 
   const handleCrtHoverEnter = (m: DeskMode) => {
     setHoverMode(m);
@@ -977,17 +1000,13 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
     setDialDeg((prev) => ({ ...prev, [m]: prev[m] + 45 }));
     setLobbyError('');
 
-    setTunedMode(null);
-    window.requestAnimationFrame(() => {
-      setTunedMode(m);
-      window.setTimeout(() => setTunedMode((cur) => (cur === m ? null : cur)), 240);
-    });
-
     if (m === 'local') {
       const next = !localEnabled;
       setLocalEnabled(next);
       if (next) {
-        setAnimEpoch((prev) => ({ ...prev, local: prev.local + 1 }));
+        triggerSelectFlash('local');
+      } else if (flashMode === 'local') {
+        setFlashMode(null);
       }
       return;
     }
@@ -995,8 +1014,8 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
     if (selectedMode !== m) {
       if (roomCode) onCancelRoom();
       setSelectedMode(m);
-      setAnimEpoch((prev) => ({ ...prev, [m]: prev[m] + 1 }));
     }
+    triggerSelectFlash(m);
   };
 
   const handleVolumeX = (clientX: number) => {
@@ -1024,6 +1043,10 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
   const isAugmentLit = matchPhase === 'idle' && (selectedMode === 'augment' || hoverMode === 'augment');
   const isClassicLit = matchPhase === 'idle' && (selectedMode === 'classic' || hoverMode === 'classic');
   const isLocalLit = matchPhase === 'idle' && (localEnabled || hoverMode === 'local');
+
+  const isAugmentPreview = matchPhase === 'idle' && hoverMode === 'augment' && selectedMode !== 'augment';
+  const isClassicPreview = matchPhase === 'idle' && hoverMode === 'classic' && selectedMode !== 'classic';
+  const isLocalPreview = matchPhase === 'idle' && hoverMode === 'local' && !localEnabled;
 
   return (
     <div
@@ -1057,7 +1080,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
               id="deskStage"
               data-match-phase={matchPhase}
               data-local={localEnabled ? 'true' : 'false'}
-              data-active-mode={matchPhase === 'idle' ? hoverMode || selectedMode : undefined}
+              data-active-mode={matchPhase === 'idle' ? (hoverMode ?? selectedMode ?? undefined) : undefined}
             >
               <button
                 type="button"
@@ -1084,7 +1107,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                 {/* 1. 증강 체스 CRT */}
                 <button
                   type="button"
-                  className={`crt-unit mode-augment${selectedMode === 'augment' ? ' is-selected' : ''}${isAugmentLit ? ' is-lit' : ''}${tunedMode === 'augment' ? ' is-tuned' : ''}${foundLit.augment ? ' is-found-lit' : ''}`}
+                  className={`crt-unit mode-augment${selectedMode === 'augment' ? ' is-selected' : ''}${isAugmentLit ? ' is-lit' : ''}${isAugmentPreview ? ' is-preview' : ''}${flashMode === 'augment' ? ' is-select-flash' : ''}${foundLit.augment ? ' is-found-lit' : ''}`}
                   data-mode="augment"
                   onMouseEnter={() => handleCrtHoverEnter('augment')}
                   onMouseLeave={() => setHoverMode((cur) => (cur === 'augment' ? null : cur))}
@@ -1131,7 +1154,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                           </div>
                         </div>
                         <div className="crt-ignition-flash" />
-                        <div className="crt-tune-static" />
+                        <div className="crt-select-bloom" />
                         <div className="crt-glass-overlay" />
                         <svg className="crt-rim-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
                           <path className="crt-rim-path" d="M 3.2,5.2 Q 50,0.8 96.8,5.2 Q 99.4,50 96.8,94.8 Q 50,99.2 3.2,94.8 Q 0.6,50 3.2,5.2 Z" />
@@ -1165,7 +1188,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                 {/* 2. 일반 체스 CRT */}
                 <button
                   type="button"
-                  className={`crt-unit mode-classic${selectedMode === 'classic' ? ' is-selected' : ''}${isClassicLit ? ' is-lit' : ''}${tunedMode === 'classic' ? ' is-tuned' : ''}${foundLit.classic ? ' is-found-lit' : ''}`}
+                  className={`crt-unit mode-classic${selectedMode === 'classic' ? ' is-selected' : ''}${isClassicLit ? ' is-lit' : ''}${isClassicPreview ? ' is-preview' : ''}${flashMode === 'classic' ? ' is-select-flash' : ''}${foundLit.classic ? ' is-found-lit' : ''}`}
                   data-mode="classic"
                   onMouseEnter={() => handleCrtHoverEnter('classic')}
                   onMouseLeave={() => setHoverMode((cur) => (cur === 'classic' ? null : cur))}
@@ -1193,7 +1216,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                           </div>
                         </div>
                         <div className="crt-ignition-flash" />
-                        <div className="crt-tune-static" />
+                        <div className="crt-select-bloom" />
                         <div className="crt-glass-overlay" />
                         <svg className="crt-rim-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
                           <path className="crt-rim-path" d="M 3.2,5.2 Q 50,0.8 96.8,5.2 Q 99.4,50 96.8,94.8 Q 50,99.2 3.2,94.8 Q 0.6,50 3.2,5.2 Z" />
@@ -1228,7 +1251,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                 {/* 3. 로컬 토글 CRT */}
                 <button
                   type="button"
-                  className={`crt-unit mode-local${localEnabled ? ' is-local-on' : ''}${isLocalLit ? ' is-lit' : ''}${tunedMode === 'local' ? ' is-tuned' : ''}${foundLit.local ? ' is-found-lit' : ''}`}
+                  className={`crt-unit mode-local${localEnabled ? ' is-local-on' : ''}${isLocalLit ? ' is-lit' : ''}${isLocalPreview ? ' is-preview' : ''}${flashMode === 'local' ? ' is-select-flash' : ''}${foundLit.local ? ' is-found-lit' : ''}`}
                   data-mode="local"
                   onMouseEnter={() => handleCrtHoverEnter('local')}
                   onMouseLeave={() => setHoverMode((cur) => (cur === 'local' ? null : cur))}
@@ -1266,7 +1289,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                           </div>
                         </div>
                         <div className="crt-ignition-flash" />
-                        <div className="crt-tune-static" />
+                        <div className="crt-select-bloom" />
                         <div className="crt-glass-overlay" />
                         <svg className="crt-rim-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
                           <path className="crt-rim-path" d="M 3.2,5.2 Q 50,0.8 96.8,5.2 Q 99.4,50 96.8,94.8 Q 50,99.2 3.2,94.8 Q 0.6,50 3.2,5.2 Z" />
@@ -1305,7 +1328,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                 <div
                   className="mode-action-panel"
                   id="modeActionPanel"
-                  data-selected-mode={selectedMode}
+                  data-selected-mode={selectedMode ?? 'none'}
                   data-local={localEnabled ? 'true' : 'false'}
                 >
                   <div className="console-accent-bar" aria-hidden="true" />
@@ -1313,7 +1336,13 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                     <>
                       <div>
                         <div className="action-head-row">
-                          <div className="action-head-title">{selectedMode === 'augment' ? '증강 체스' : '일반 체스'}</div>
+                          <div className="action-head-title">
+                            {selectedMode === 'augment'
+                              ? '증강 체스'
+                              : selectedMode === 'classic'
+                                ? '일반 체스'
+                                : '모드 선택'}
+                          </div>
                           <span className="console-local-pill">로컬</span>
                         </div>
                       </div>
@@ -1322,8 +1351,9 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                           type="button"
                           className="btn-flat is-hi"
                           id="startLocalBtn"
+                          disabled={!selectedMode || matchPhase !== 'idle'}
                           onClick={() => {
-                            if (matchPhase !== 'idle') return;
+                            if (!selectedMode || matchPhase !== 'idle') return;
                             onStartLocal(activeEngineModeId);
                           }}
                         >
@@ -1334,7 +1364,13 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                   ) : (
                     <>
                       <div>
-                        <div className="action-head-title">{selectedMode === 'augment' ? '증강 체스' : '일반 체스'}</div>
+                        <div className="action-head-title">
+                          {selectedMode === 'augment'
+                            ? '증강 체스'
+                            : selectedMode === 'classic'
+                              ? '일반 체스'
+                              : '모드 선택'}
+                        </div>
                         {roomCode && matchPhase === 'idle' ? (
                           <div className="lobby-status" id="lobbyStatus">
                             <span>방 코드 <strong>{roomCode}</strong></span>
@@ -1406,8 +1442,9 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                             className="btn-flat"
                             id="createRoomBtn"
                             style={{ flex: 1 }}
-                            disabled={controlsLocked}
+                            disabled={controlsLocked || !selectedMode}
                             onClick={() => {
+                              if (!selectedMode) return;
                               setLobbyError('');
                               onCreateRoom(activeEngineModeId);
                             }}
@@ -1419,10 +1456,11 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                             className="btn-flat is-hi"
                             id="quickMatchBtn"
                             style={{ flex: 1 }}
-                            disabled={matchBtnLocked || Boolean(roomCode)}
+                            disabled={matchBtnLocked || Boolean(roomCode) || (matchPhase === 'idle' && !selectedMode)}
                             onClick={() => {
                               setLobbyError('');
                               if (matchPhase === 'idle') {
+                                if (!selectedMode) return;
                                 setMatchPhase('searching');
                                 onQuickMatch(activeEngineModeId);
                               } else if (matchPhase === 'searching') {
@@ -1499,19 +1537,26 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                             >
                               <RawMonolithBody
                                 type={p.type}
-                                fillL={fillL}
-                                fillR={fillR}
-                                fillC={fillC}
+                                fillL="#060607"
+                                fillR="#060607"
+                                fillC="#060607"
+                                stroke="#060607"
+                                strokeWidth={2.8}
+                              />
+                              <RawMonolithBody
+                                type={p.type}
+                                fillL="none"
+                                fillR="none"
+                                fillC="none"
                                 stroke={`rgba(214, 206, 192, ${p.rim})`}
-                                strokeWidth={2.1}
+                                strokeWidth={1.6}
                               />
                               <RawMonolithBody
                                 type={p.type}
                                 fillL={fillL}
                                 fillR={fillR}
                                 fillC={fillC}
-                                stroke="#060607"
-                                strokeWidth={2.8}
+                                stroke="none"
                               />
                             </g>
                           );
@@ -1529,11 +1574,18 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                         </defs>
                         <RawMonolithBody
                           type="P"
+                          fillL={pawnPose === 'rare-hollow' ? '#EFECE6' : '#060607'}
+                          fillR={pawnPose === 'rare-hollow' ? '#EFECE6' : '#060607'}
+                          fillC={pawnPose === 'rare-hollow' ? '#EFECE6' : '#060607'}
+                          stroke={pawnPose === 'rare-hollow' ? '#EFECE6' : '#060607'}
+                          strokeWidth={pawnPose === 'rare-hollow' ? 3.2 : 3.6}
+                        />
+                        <RawMonolithBody
+                          type="P"
                           fillL={pawnPose === 'rare-hollow' ? '#060607' : 'url(#pawnGradL)'}
                           fillR={pawnPose === 'rare-hollow' ? '#020203' : '#585349'}
                           fillC="#FFFFFF"
-                          stroke={pawnPose === 'rare-hollow' ? '#EFECE6' : '#060607'}
-                          strokeWidth={pawnPose === 'rare-hollow' ? 3.2 : 3.6}
+                          stroke="none"
                         />
                         {pawnPose === 'look-eye' && (
                           <>
@@ -1685,7 +1737,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                 {/* Left Panel: Display & Board */}
                 <div className="settings-panel">
                   <div className="panel-caption">화면 및 보드</div>
-                  <MiniBoardPreview boardTheme={boardTheme} surface={surface} />
+                  <MiniBoardPreview boardTheme={boardTheme} surface={surface} pieceSet={pieceSet} />
 
                   <div className="setting-group">
                     <span className="setting-label">테마</span>

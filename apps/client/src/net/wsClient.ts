@@ -32,12 +32,29 @@ function getOrCreateSessionId(): string {
 
 export class ChesuWsClient {
   private ws: WebSocket | null = null;
+  private keepaliveTimer: number | null = null;
   private ackSeq = 1;
   private profile: PlayerProfile = { name: 'PLAYER', rating: 1200 };
   readonly sessionId = getOrCreateSessionId();
 
   onStatusChange?: (status: WsConnectionStatus, detail?: string) => void;
   onMessage?: (msg: ServerMessage) => void;
+
+  private clearKeepalive(): void {
+    if (this.keepaliveTimer !== null) {
+      window.clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+  }
+
+  private startKeepalive(): void {
+    this.clearKeepalive();
+    this.keepaliveTimer = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.send({ type: 'PING', clientTimeMs: Date.now() });
+      }
+    }, 20_000);
+  }
 
   setProfile(profile: PlayerProfile): void {
     this.profile = {
@@ -78,8 +95,10 @@ export class ChesuWsClient {
       try {
         const msg = JSON.parse(String(ev.data)) as ServerMessage;
         if (msg.type === 'HELLO_OK') {
+          this.startKeepalive();
           this.onStatusChange?.('connected');
         } else if (msg.type === 'HELLO_REJECT') {
+          this.clearKeepalive();
           this.onStatusChange?.('rejected', msg.message);
         }
         this.onMessage?.(msg);
@@ -94,6 +113,7 @@ export class ChesuWsClient {
 
     socket.onclose = () => {
       if (this.ws === socket) {
+        this.clearKeepalive();
         this.ws = null;
         this.onStatusChange?.('disconnected');
       }
@@ -101,6 +121,7 @@ export class ChesuWsClient {
   }
 
   disconnect(): void {
+    this.clearKeepalive();
     if (this.ws) {
       const s = this.ws;
       this.ws = null;

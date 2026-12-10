@@ -7,7 +7,7 @@ import type {
 } from '@chesu/engine';
 
 export const PROTOCOL_VERSION = 3;
-export const CLIENT_VERSION = '0.1.2';
+export const CLIENT_VERSION = '0.1.3';
 export const DEFAULT_SERVER_URL = 'wss://chesu-server-production.up.railway.app';
 
 export type TimeControlId = 'unlimited' | '10+0' | '5+3' | '3+2';

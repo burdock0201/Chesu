@@ -300,6 +300,8 @@ export const App: React.FC = () => {
   onlineSeatRef.current = onlineSeat;
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [isQueued, setIsQueued] = useState(false);
+  const isQueuedRef = useRef(false);
+  isQueuedRef.current = isQueued;
   const [opponentConnected, setOpponentConnected] = useState(false);
   const [onlineState, setOnlineState] = useState<GameState>(() =>
     createInitialState('classic-king-capture')
@@ -415,8 +417,9 @@ export const App: React.FC = () => {
       if (detail) setWsDetail(detail);
       else if (status === 'connected') setWsDetail(null);
       if (status === 'disconnected') {
+        const hadActiveQueueOrOp = Boolean(pendingOnlineOpRef.current) || isQueuedRef.current;
         setIsQueued(false);
-        if (pendingOnlineOpRef.current) {
+        if (hadActiveQueueOrOp) {
           pendingOnlineOpRef.current = null;
           setOnlineErrorSignal({
             seq: ++errSeqRef.current,
