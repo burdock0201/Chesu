@@ -3,7 +3,7 @@ import {
   findSymmetricPartnerPawn,
   getAugment,
   getAugmentCooldown,
-  getBigfootCrossSquares,
+  getBigfootPathSquares,
   getSpyDisguise,
   GLOBAL_MINI_BISHOP_ID,
   hasGlobalAugment,
@@ -2466,11 +2466,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = React.memo(({
         (m.to === activeDestSq || m.captureSquare === activeDestSq)
     );
     if (!matchingMove) return map;
-    for (const crossSq of getBigfootCrossSquares(matchingMove.to)) {
-      const occId = state.board[crossSq] ?? null;
+    for (const pathSq of getBigfootPathSquares(matchingMove.from, matchingMove.to)) {
+      const occId = state.board[pathSq] ?? null;
       const occ = occId ? state.pieces[occId] : undefined;
       const willHit = Boolean(occ && occ.owner !== selPiece.owner && !isPieceUnattackable(occ));
-      map.set(crossSq, willHit);
+      map.set(pathSq, willHit);
     }
     return map;
   }, [selectedSq, activeDestSq, state.board, state.pieces, legalDestinations]);

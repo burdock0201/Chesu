@@ -14,6 +14,7 @@ import {
   getTimeControl,
   type ClockSnapshot,
   type CommittedEnvelope,
+  type PlayerProfile,
   type RoomPlayersInfo,
   type ServerMessage,
   type TimeControlId,
@@ -27,6 +28,7 @@ const NETWORK_TRANSIT_GRACE_MS = 120;
 export interface SeatBinding {
   sessionId: string;
   ws: WebSocket | null;
+  profile: PlayerProfile;
 }
 
 export class GameRoom {
@@ -77,6 +79,8 @@ export class GameRoom {
     return {
       wConnected: Boolean(this.seats.w?.ws && this.seats.w.ws.readyState === 1),
       bConnected: Boolean(this.seats.b?.ws && this.seats.b.ws.readyState === 1),
+      wProfile: this.seats.w?.profile,
+      bProfile: this.seats.b?.profile,
     };
   }
 
@@ -86,9 +90,23 @@ export class GameRoom {
     return null;
   }
 
-  assignSeat(seat: Color, sessionId: string, ws: WebSocket): void {
-    this.seats[seat] = { sessionId, ws };
+  assignSeat(
+    seat: Color,
+    sessionId: string,
+    ws: WebSocket,
+    profile: PlayerProfile = { name: 'PLAYER', rating: 1200 }
+  ): void {
+    this.seats[seat] = { sessionId, ws, profile };
     this.lastActivityAtMs = Date.now();
+  }
+
+  updateProfile(sessionId: string, profile: PlayerProfile): void {
+    const seat = this.seatOfSession(sessionId);
+    if (!seat) return;
+    const binding = this.seats[seat];
+    if (binding) {
+      binding.profile = profile;
+    }
   }
 
   attachSocket(seat: Color, ws: WebSocket): void {

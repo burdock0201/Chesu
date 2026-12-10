@@ -181,18 +181,20 @@ export function canKingProduceWithQueen(
   );
 }
 
-export function getBigfootCrossSquares(to: Square): Square[] {
-  const f = fileOf(to);
-  const r = rankOf(to);
-  const result: Square[] = [];
-  for (const [df, dr] of ORTHOGONAL_DIRS) {
-    const nf = f + df;
-    const nr = r + dr;
-    if (inBounds(nf, nr)) {
-      result.push(makeSquare(nf, nr));
-    }
+export function getBigfootPathSquares(from: Square, to: Square): Square[] {
+  const f0 = fileOf(from);
+  const r0 = rankOf(from);
+  const df = fileOf(to) - f0;
+  const dr = rankOf(to) - r0;
+  if (Math.abs(df) === 2 && Math.abs(dr) === 1) {
+    const nf = f0 + Math.sign(df);
+    return inBounds(nf, r0) ? [makeSquare(nf, r0)] : [];
   }
-  return result;
+  if (Math.abs(dr) === 2 && Math.abs(df) === 1) {
+    const nr = r0 + Math.sign(dr);
+    return inBounds(f0, nr) ? [makeSquare(f0, nr)] : [];
+  }
+  return [];
 }
 
 export function getShotgunSpreadSquares(from: Square, targetSq: Square): Square[] {
@@ -372,7 +374,7 @@ export function getNecromancerTarget(
     Math.abs(fileOf(king.square) - fileOf(killer.square)),
     Math.abs(rankOf(king.square) - rankOf(killer.square))
   );
-  if (dist > 3) return null;
+  if (dist > 1) return null;
 
   return { killerSq: killer.square, killerId: killer.id, victimId: victim.id };
 }
@@ -1280,14 +1282,14 @@ const QUEEN_CHARM: AugmentDefinition = {
 
 const KING_NECROMANCER: AugmentDefinition = {
   id: KING_NECROMANCER_ID,
-  version: 1,
+  version: 2,
   scope: 'PIECE',
   tier: 'GOLD',
   pieceType: 'K',
   symmetricPair: false,
   name: '네크로맨서',
   description:
-    '직전 턴에 아군 기물을 잡은 적이 사거리 3칸 이내에 있으면 원거리로 처형하고, 희생된 아군을 그 자리에 부활시킵니다.',
+    '직전 턴에 아군 기물을 잡은 적이 킹의 기본 사거리(인접 1칸) 내에 있으면 제자리에서 처형하고, 희생된 아군을 그 자리에 부활시킵니다.',
 };
 
 // =========================================================================
@@ -1296,14 +1298,14 @@ const KING_NECROMANCER: AugmentDefinition = {
 
 const KNIGHT_BIGFOOT: AugmentDefinition = {
   id: KNIGHT_BIGFOOT_ID,
-  version: 2,
+  version: 3,
   scope: 'PIECE',
   tier: 'PRISM',
   pieceType: 'N',
   symmetricPair: false,
   name: '빅풋',
   description:
-    '착지 시 상하좌우 십자 1칸 범위의 적 기물을 충격파로 함께 처치합니다. (적 처치 발동 시 쿨타임 2턴)',
+    '이동 시 지나간 진행 방향 바로 앞 1칸의 적 기물도 함께 밟아 처치합니다. (적 처치 발동 시 쿨타임 2턴)',
   modifyAttackSquares(
     state: GameState,
     piece: PieceEntity,
@@ -1316,8 +1318,8 @@ const KNIGHT_BIGFOOT: AugmentDefinition = {
       const occId = state.board[to] ?? null;
       const occ = occId ? state.pieces[occId] : undefined;
       if (!occ || canCaptureOccupant(state, piece, occ)) {
-        for (const crossSq of getBigfootCrossSquares(to)) {
-          set.add(crossSq);
+        for (const pathSq of getBigfootPathSquares(piece.square, to)) {
+          set.add(pathSq);
         }
       }
     }

@@ -1,5 +1,5 @@
 import { getGameMode } from '@chesu/engine';
-import type { TimeControlId } from '@chesu/protocol';
+import type { PlayerProfile, TimeControlId } from '@chesu/protocol';
 import type { WebSocket } from 'ws';
 import { GameRoom } from './gameRoom.js';
 
@@ -10,6 +10,7 @@ interface QueueEntry {
   ws: WebSocket;
   modeId: string;
   timeControlId: TimeControlId;
+  profile: PlayerProfile;
 }
 
 export class RoomManager {
@@ -35,13 +36,14 @@ export class RoomManager {
     sessionId: string,
     ws: WebSocket,
     modeId: string,
-    timeControlId: TimeControlId
+    timeControlId: TimeControlId,
+    profile: PlayerProfile = { name: 'PLAYER', rating: 1200 }
   ): GameRoom {
     getGameMode(modeId); // validate mode exists
     this.removeFromQueues(sessionId);
     const code = this.generateRoomCode();
     const room = new GameRoom(code, modeId, timeControlId);
-    room.assignSeat('w', sessionId, ws);
+    room.assignSeat('w', sessionId, ws, profile);
     this.rooms.set(code, room);
     return room;
   }
@@ -49,7 +51,8 @@ export class RoomManager {
   joinRoom(
     roomCode: string,
     sessionId: string,
-    ws: WebSocket
+    ws: WebSocket,
+    profile: PlayerProfile = { name: 'PLAYER', rating: 1200 }
   ): { ok: true; room: GameRoom } | { ok: false; error: string } {
     const normalized = roomCode.trim().toUpperCase();
     const room = this.rooms.get(normalized);
@@ -59,6 +62,7 @@ export class RoomManager {
 
     const existingSeat = room.seatOfSession(sessionId);
     if (existingSeat) {
+      room.updateProfile(sessionId, profile);
       room.attachSocket(existingSeat, ws);
       return { ok: true, room };
     }
@@ -68,7 +72,7 @@ export class RoomManager {
     }
 
     this.removeFromQueues(sessionId);
-    room.assignSeat('b', sessionId, ws);
+    room.assignSeat('b', sessionId, ws, profile);
     return { ok: true, room };
   }
 
@@ -76,7 +80,8 @@ export class RoomManager {
     sessionId: string,
     ws: WebSocket,
     modeId: string,
-    timeControlId: TimeControlId
+    timeControlId: TimeControlId,
+    profile: PlayerProfile = { name: 'PLAYER', rating: 1200 }
   ): { matched: true; room: GameRoom } | { matched: false } {
     getGameMode(modeId);
     this.removeFromQueues(sessionId);
@@ -94,20 +99,33 @@ export class RoomManager {
       // Randomize White/Black for quick-match fairness
       const firstIsWhite = Math.random() < 0.5;
       if (firstIsWhite) {
-        room.assignSeat('w', opponent.sessionId, opponent.ws);
-        room.assignSeat('b', sessionId, ws);
+        room.assignSeat('w', opponent.sessionId, opponent.ws, opponent.profile);
+        room.assignSeat('b', sessionId, ws, profile);
       } else {
-        room.assignSeat('w', sessionId, ws);
-        room.assignSeat('b', opponent.sessionId, opponent.ws);
+        room.assignSeat('w', sessionId, ws, profile);
+        room.assignSeat('b', opponent.sessionId, opponent.ws, opponent.profile);
       }
       this.rooms.set(code, room);
       this.quickMatchQueues.set(queueKey, queue);
       return { matched: true, room };
     }
 
-    queue.push({ sessionId, ws, modeId, timeControlId });
+    queue.push({ sessionId, ws, modeId, timeControlId, profile });
     this.quickMatchQueues.set(queueKey, queue);
     return { matched: false };
+  }
+
+  updateSessionProfile(sessionId: string, profile: PlayerProfile): void {
+    for (const queue of this.quickMatchQueues.values()) {
+      for (const entry of queue) {
+        if (entry.sessionId === sessionId) {
+          entry.profile = profile;
+        }
+      }
+    }
+    for (const room of this.rooms.values()) {
+      room.updateProfile(sessionId, profile);
+    }
   }
 
   removeFromQueues(sessionId: string): boolean {

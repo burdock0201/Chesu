@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_SERVER_URL,
   type ClockSnapshot,
+  type PlayerProfile,
   type ServerMessage,
   type TimeControlId,
 } from '@chesu/protocol';
@@ -31,6 +32,11 @@ import { AugmentDraftOverlay } from './components/AugmentDraftOverlay.js';
 import { ChessBoard } from './components/ChessBoard.js';
 import { CompanionPanel, getResultCopy } from './components/CompanionPanel.js';
 import { GlobalVoteModal } from './components/GlobalVoteModal.js';
+import {
+  LobbyShell,
+  type MatchFoundSignal,
+  type OnlineErrorSignal,
+} from './components/LobbyShell.js';
 import { OnlinePopover } from './components/OnlinePopover.js';
 import type { PieceSetId } from './components/PieceSvg.js';
 import { getCapturedPiecesSummary, PlayerBar } from './components/PlayerBar.js';
@@ -53,6 +59,12 @@ import {
 } from './net/updater.js';
 import { ChesuWsClient, type WsConnectionStatus } from './net/wsClient.js';
 import { createHoverStore } from './state/hoverStore.js';
+import {
+  applyEloOutcome,
+  loadPlayerProfile,
+  savePlayerProfile,
+  type PlayerProfileData,
+} from './state/profileStore.js';
 
 const BUILT_IN_SERVER_URL =
   import.meta.env.VITE_CHESU_SERVER_URL?.trim() || DEFAULT_SERVER_URL;
@@ -104,6 +116,19 @@ export const App: React.FC = () => {
 
   const [onlineOpen, setOnlineOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [screen, setScreen] = useState<'lobby' | 'game'>('lobby');
+  const screenRef = useRef<'lobby' | 'game'>('lobby');
+  screenRef.current = screen;
+  const [crtTransition, setCrtTransition] = useState<'idle' | 'closing' | 'black' | 'opening'>('idle');
+  const [motionReduced, setMotionReduced] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  const [profile, setProfile] = useState<PlayerProfileData>(() => loadPlayerProfile());
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const [opponentProfile, setOpponentProfile] = useState<PlayerProfile | null>(null);
+  const [matchFoundSignal, setMatchFoundSignal] = useState<MatchFoundSignal | null>(null);
+  const [onlineErrorSignal, setOnlineErrorSignal] = useState<OnlineErrorSignal | null>(null);
   const [isShowcase, setIsShowcase] = useState<boolean>(
     () => typeof window !== 'undefined' && window.location.hash === '#showcase'
   );
@@ -256,7 +281,18 @@ export const App: React.FC = () => {
     }
   }, []);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
+  const wsStatusRef = useRef<WsConnectionStatus>('disconnected');
+  wsStatusRef.current = wsStatus;
   const [wsDetail, setWsDetail] = useState<string | null>(null);
+  const pendingOnlineOpRef = useRef<{
+    type: 'QUICK_MATCH' | 'CREATE_ROOM' | 'JOIN_ROOM';
+    modeId?: string;
+    roomCode?: string;
+  } | null>(null);
+  const matchSeqRef = useRef(0);
+  const errSeqRef = useRef(0);
+  const transitionTimersRef = useRef<number[]>([]);
+  const ratedMatchRef = useRef<string | null>(null);
   const [selectedTc, setSelectedTc] = useState<TimeControlId>('5+3');
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [onlineSeat, setOnlineSeat] = useState<Color | null>(null);
@@ -334,9 +370,44 @@ export const App: React.FC = () => {
     return () => clearInterval(id);
   }, [isOnlineMatch, clocks, clockSyncAtMs]);
 
+  useEffect(() => {
+    savePlayerProfile(profile);
+    wsClientRef.current?.setProfile({ name: profile.id, rating: profile.rating });
+  }, [profile]);
+
+  const runCrtBoardTransition = useCallback((afterBlackout: () => void) => {
+    transitionTimersRef.current.forEach((id) => window.clearTimeout(id));
+    transitionTimersRef.current = [];
+    setCrtTransition('closing');
+    transitionTimersRef.current.push(
+      window.setTimeout(() => {
+        setCrtTransition('black');
+        afterBlackout();
+      }, 560)
+    );
+    transitionTimersRef.current.push(
+      window.setTimeout(() => {
+        setCrtTransition('opening');
+      }, 800)
+    );
+    transitionTimersRef.current.push(
+      window.setTimeout(() => {
+        setCrtTransition('idle');
+      }, 1280)
+    );
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      transitionTimersRef.current.forEach((id) => window.clearTimeout(id));
+      transitionTimersRef.current = [];
+    };
+  }, []);
+
   // Initialize WS client once
   useEffect(() => {
     const client = new ChesuWsClient();
+    client.setProfile({ name: profileRef.current.id, rating: profileRef.current.rating });
     wsClientRef.current = client;
 
     client.onStatusChange = (status, detail) => {
@@ -345,6 +416,19 @@ export const App: React.FC = () => {
       else if (status === 'connected') setWsDetail(null);
       if (status === 'disconnected') {
         setIsQueued(false);
+        if (pendingOnlineOpRef.current) {
+          pendingOnlineOpRef.current = null;
+          setOnlineErrorSignal({
+            seq: ++errSeqRef.current,
+            message: detail || '서버 연결이 끊어졌습니다.',
+          });
+        }
+      } else if (status === 'error') {
+        pendingOnlineOpRef.current = null;
+        setOnlineErrorSignal({
+          seq: ++errSeqRef.current,
+          message: detail || '서버에 연결할 수 없습니다.',
+        });
       }
     };
 
@@ -352,10 +436,31 @@ export const App: React.FC = () => {
       switch (msg.type) {
         case 'HELLO_OK':
           setWsDetail(null);
+          if (pendingOnlineOpRef.current) {
+            const op = pendingOnlineOpRef.current;
+            pendingOnlineOpRef.current = null;
+            if (op.type === 'QUICK_MATCH' && op.modeId) {
+              client.send({
+                type: 'QUICK_MATCH',
+                timeControlId: selectedTcRef.current,
+                modeId: op.modeId,
+              });
+            } else if (op.type === 'CREATE_ROOM' && op.modeId) {
+              client.send({
+                type: 'CREATE_ROOM',
+                timeControlId: selectedTcRef.current,
+                modeId: op.modeId,
+              });
+            } else if (op.type === 'JOIN_ROOM' && op.roomCode) {
+              client.send({ type: 'JOIN_ROOM', roomCode: op.roomCode });
+            }
+          }
           break;
         case 'HELLO_REJECT':
+          pendingOnlineOpRef.current = null;
           setWsDetail(msg.message);
           setToastMsg(msg.message);
+          setOnlineErrorSignal({ seq: ++errSeqRef.current, message: msg.message });
           if (
             msg.code === 'CLIENT_UPDATE_REQUIRED' ||
             msg.code === 'RULESET_MISMATCH'
@@ -369,6 +474,7 @@ export const App: React.FC = () => {
         case 'ROOM_CREATED':
           setRoomCode(msg.roomCode);
           setOnlineSeat(msg.seat);
+          setOpponentProfile(null);
           setOpponentConnected(false);
           setOnlineState(createInitialState('classic-king-capture'));
           setOnlineActions([]);
@@ -385,10 +491,13 @@ export const App: React.FC = () => {
         case 'QUICK_MATCH_CANCELLED':
           setIsQueued(false);
           break;
-        case 'MATCH_READY':
+        case 'MATCH_READY': {
+          const rawOpp = msg.seat === 'w' ? msg.players.bProfile : msg.players.wProfile;
+          const opp: PlayerProfile = rawOpp ?? { name: 'PLAYER', rating: 1200 };
           setIsQueued(false);
           setRoomCode(msg.roomCode);
           setOnlineSeat(msg.seat);
+          setOpponentProfile(opp);
           onlineInitialMetaRef.current = {
             globalId: msg.initialState.globalVote?.augmentId,
             rngSeed: msg.initialState.rngSeed,
@@ -406,7 +515,15 @@ export const App: React.FC = () => {
           setWsDetail(null);
           setOnlineOpen(false);
           setManualFlip(false);
+          if (screenRef.current === 'lobby') {
+            setMatchFoundSignal({
+              seq: ++matchSeqRef.current,
+              opponent: opp,
+              modeId: msg.modeId,
+            });
+          }
           break;
+        }
         case 'ENVELOPE_COMMITTED':
           setOnlineState((prev) => {
             const res = reduceGameState(prev, msg.envelope.action);
@@ -466,6 +583,7 @@ export const App: React.FC = () => {
         case 'ERROR':
           setWsDetail(msg.message);
           setToastMsg(msg.message);
+          setOnlineErrorSignal({ seq: ++errSeqRef.current, message: msg.message });
           break;
       }
     };
@@ -524,9 +642,27 @@ export const App: React.FC = () => {
     return replayed.ok ? replayed.state : activeLiveState;
   }, [isScrubbing, historyIndex, isOnlineMatch, activeLiveState, activeActions]);
 
-  // Global desktop shortcuts (ignore while typing in inputs)
+  const selectedTcRef = useRef<TimeControlId>(selectedTc);
+  selectedTcRef.current = selectedTc;
+
+  // Elo Rating update once per finished online match
+  useEffect(() => {
+    if (!isOnlineMatch || !roomCode || !onlineSeat) return;
+    if (onlineState.phase !== 'GAME_OVER' || !onlineState.result) return;
+    const key = `${roomCode}:${onlineState.rngSeed}`;
+    if (ratedMatchRef.current === key) return;
+    ratedMatchRef.current = key;
+
+    const winner = onlineState.result.winner;
+    const outcome: 'win' | 'loss' | 'draw' =
+      winner === null ? 'draw' : winner === onlineSeat ? 'win' : 'loss';
+    setProfile((prev) => applyEloOutcome(prev, opponentProfile?.rating ?? 1200, outcome));
+  }, [isOnlineMatch, roomCode, onlineSeat, onlineState.phase, onlineState.result, onlineState.rngSeed, opponentProfile?.rating]);
+
+  // Global desktop shortcuts (ignore while typing in inputs or while in lobby)
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (screenRef.current === 'lobby') return;
       if (
         ev.target instanceof HTMLInputElement ||
         ev.target instanceof HTMLTextAreaElement
@@ -759,7 +895,7 @@ export const App: React.FC = () => {
   }, [isOnlineMatch, localState, roomCode]);
 
   const handleNewLocalGame = useCallback(() => {
-    const nextInit = createInitialState('classic-king-capture');
+    const nextInit = createInitialState(localState.modeId);
     localInitialMetaRef.current = {
       globalId: nextInit.globalVote?.augmentId,
       rngSeed: nextInit.rngSeed,
@@ -770,7 +906,62 @@ export const App: React.FC = () => {
     setHistoryIndex(null);
     setShowResultBanner(false);
     setSelectedChoiceIndex(null);
-  }, []);
+  }, [localState.modeId]);
+
+  const dispatchLobbyOnlineOp = useCallback(
+    (op: {
+      type: 'QUICK_MATCH' | 'CREATE_ROOM' | 'JOIN_ROOM';
+      modeId?: string;
+      roomCode?: string;
+    }) => {
+      const client = wsClientRef.current;
+      if (!client) return;
+      client.setProfile({ name: profileRef.current.id, rating: profileRef.current.rating });
+      if (wsStatusRef.current === 'connected') {
+        if (op.type === 'QUICK_MATCH' && op.modeId) {
+          client.send({
+            type: 'QUICK_MATCH',
+            timeControlId: selectedTcRef.current,
+            modeId: op.modeId,
+          });
+        } else if (op.type === 'CREATE_ROOM' && op.modeId) {
+          client.send({
+            type: 'CREATE_ROOM',
+            timeControlId: selectedTcRef.current,
+            modeId: op.modeId,
+          });
+        } else if (op.type === 'JOIN_ROOM' && op.roomCode) {
+          client.send({ type: 'JOIN_ROOM', roomCode: op.roomCode });
+        }
+        return;
+      }
+      if (wsStatusRef.current !== 'connecting') {
+        client.connect(wsUrl);
+      }
+      pendingOnlineOpRef.current = op;
+    },
+    [wsUrl]
+  );
+
+  const handleReturnToLobby = useCallback(() => {
+    if (roomCode) {
+      wsClientRef.current?.send({ type: 'LEAVE_ROOM', roomCode });
+    }
+    pendingOnlineOpRef.current = null;
+    setRoomCode(null);
+    setOnlineSeat(null);
+    setOpponentProfile(null);
+    setOpponentConnected(false);
+    setIsQueued(false);
+    setOnlineState(createInitialState('classic-king-capture'));
+    setOnlineActions([]);
+    setOnlineEvents([]);
+    setRematchStatusText(null);
+    setMatchFoundSignal(null);
+    setOnlineOpen(false);
+    setSettingsOpen(false);
+    setScreen('lobby');
+  }, [roomCode]);
 
   const handleResign = useCallback(() => {
     if (!isOnlineMatch) {
@@ -843,7 +1034,8 @@ export const App: React.FC = () => {
 
   const labelForColor = (c: Color) => {
     if (!isOnlineMatch) return c === 'w' ? '백' : '흑';
-    return c === onlineSeat ? '나' : '상대';
+    if (c === onlineSeat) return `${profile.id} (${profile.rating})`;
+    return `${opponentProfile?.name ?? '상대'} (${opponentProfile?.rating ?? 1200})`;
   };
 
   const activePendingDraft =
@@ -947,34 +1139,117 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="chesu-app">
-      <TopBar
-        isOnlineMatch={isOnlineMatch}
-        roomCode={roomCode}
-        wsStatus={wsStatus}
-        flipped={flipped}
-        soundEnabled={soundEnabled}
-        zenMode={zenMode}
-        onlineOpen={onlineOpen}
-        settingsOpen={settingsOpen}
-        onToggleOnline={() => {
-          setSettingsOpen(false);
-          setOnlineOpen((prev) => {
-            const next = !prev;
-            if (next && wsStatus === 'disconnected') {
-              wsClientRef.current?.connect(wsUrl);
+    <>
+      {screen === 'lobby' ? (
+        <LobbyShell
+          profile={profile}
+          onChangeProfileId={(nextId) => setProfile((prev) => ({ ...prev, id: nextId }))}
+          surface={surface}
+          boardTheme={boardTheme}
+          pieceSet={pieceSet}
+          moveSpeed={moveSpeed}
+          soundVolume={soundVolume}
+          soundEnabled={soundEnabled}
+          autoFlipLocal={autoFlipLocal}
+          motionReduced={motionReduced}
+          onChangeSurface={setSurface}
+          onChangeBoardTheme={setBoardTheme}
+          onChangePieceSet={setPieceSet}
+          onChangeMoveSpeed={setMoveSpeed}
+          onChangeSoundVolume={(v) => {
+            setSoundVolume(v);
+            if (v > 0 && !soundEnabled) setSoundEnabled(true);
+          }}
+          onToggleSoundEnabled={() => setSoundEnabled((v) => !v)}
+          onToggleAutoFlipLocal={() => setAutoFlipLocal((v) => !v)}
+          onToggleMotionReduced={() => setMotionReduced((v) => !v)}
+          onResetSettings={() => {
+            setSurface('gray');
+            setBoardTheme('walnut');
+            setPieceSet('monolith');
+            setMoveSpeed('normal');
+            setSoundVolume(0.75);
+            setSoundEnabled(true);
+            setAutoFlipLocal(false);
+            setMotionReduced(false);
+          }}
+          wsUrl={wsUrl}
+          defaultWsUrl={BUILT_IN_SERVER_URL}
+          wsStatus={wsStatus}
+          roomCode={roomCode}
+          matchFoundSignal={matchFoundSignal}
+          onlineErrorSignal={onlineErrorSignal}
+          isDesktop={isDesktop}
+          updateState={updateState}
+          updateStatusNote={updateStatusNote}
+          isPoweringOff={crtTransition === 'closing' || crtTransition === 'black'}
+          onChangeWsUrl={setWsUrl}
+          onCheckUpdates={() => void runUpdateCheck({ silent: false })}
+          onStartLocal={(modeId) => {
+            const nextInit = createInitialState(modeId);
+            localInitialMetaRef.current = {
+              globalId: nextInit.globalVote?.augmentId,
+              rngSeed: nextInit.rngSeed,
+            };
+            setLocalState(nextInit);
+            setLocalActions([]);
+            setLocalEvents([]);
+            setHistoryIndex(null);
+            setShowResultBanner(false);
+            setSelectedChoiceIndex(null);
+            setRoomCode(null);
+            setOnlineSeat(null);
+            setOpponentProfile(null);
+            setManualFlip(false);
+            runCrtBoardTransition(() => setScreen('game'));
+          }}
+          onQuickMatch={(modeId) => dispatchLobbyOnlineOp({ type: 'QUICK_MATCH', modeId })}
+          onCancelQuickMatch={() => {
+            pendingOnlineOpRef.current = null;
+            wsClientRef.current?.send({ type: 'CANCEL_QUICK_MATCH' });
+          }}
+          onCreateRoom={(modeId) => dispatchLobbyOnlineOp({ type: 'CREATE_ROOM', modeId })}
+          onJoinRoom={(code) => dispatchLobbyOnlineOp({ type: 'JOIN_ROOM', roomCode: code })}
+          onCancelRoom={() => {
+            pendingOnlineOpRef.current = null;
+            if (roomCode) {
+              wsClientRef.current?.send({ type: 'LEAVE_ROOM', roomCode });
             }
-            return next;
-          });
-        }}
-        onFlipBoard={() => setManualFlip((v) => !v)}
-        onToggleSound={() => setSoundEnabled((v) => !v)}
-        onToggleZen={() => setZenMode((v) => !v)}
-        onToggleSettings={() => {
-          setOnlineOpen(false);
-          setSettingsOpen((v) => !v);
-        }}
-      />
+            setRoomCode(null);
+            setOnlineSeat(null);
+          }}
+          onCompleteMatchReveal={() => runCrtBoardTransition(() => setScreen('game'))}
+        />
+      ) : (
+        <div className={`chesu-app${crtTransition === 'opening' ? ' is-poweron' : ''}`}>
+          <TopBar
+            isOnlineMatch={isOnlineMatch}
+            roomCode={roomCode}
+            wsStatus={wsStatus}
+            flipped={flipped}
+            soundEnabled={soundEnabled}
+            zenMode={zenMode}
+            onlineOpen={onlineOpen}
+            settingsOpen={settingsOpen}
+            onReturnToLobby={handleReturnToLobby}
+            onToggleOnline={() => {
+              setSettingsOpen(false);
+              setOnlineOpen((prev) => {
+                const next = !prev;
+                if (next && wsStatus === 'disconnected') {
+                  wsClientRef.current?.connect(wsUrl);
+                }
+                return next;
+              });
+            }}
+            onFlipBoard={() => setManualFlip((v) => !v)}
+            onToggleSound={() => setSoundEnabled((v) => !v)}
+            onToggleZen={() => setZenMode((v) => !v)}
+            onToggleSettings={() => {
+              setOnlineOpen(false);
+              setSettingsOpen((v) => !v);
+            }}
+          />
 
       <main className={`chesu-stage${zenMode ? ' is-zen' : ''}`}>
         <div className="stage-cluster">
@@ -1259,6 +1534,7 @@ export const App: React.FC = () => {
 
       <SettingsPopover
         open={settingsOpen}
+        profile={profile}
         surface={surface}
         boardTheme={boardTheme}
         pieceSet={pieceSet}
@@ -1292,6 +1568,24 @@ export const App: React.FC = () => {
           setUpdateMandatory(false);
         }}
       />
-    </div>
+        </div>
+      )}
+
+      <div
+        id="crtTransitionOverlay"
+        className={
+          crtTransition === 'closing'
+            ? 'is-closing'
+            : crtTransition === 'black'
+              ? 'is-black'
+              : crtTransition === 'opening'
+                ? 'is-opening'
+                : undefined
+        }
+        aria-hidden="true"
+      >
+        <div className="crt-off-beam" />
+      </div>
+    </>
   );
 };

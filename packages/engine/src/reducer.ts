@@ -6,7 +6,7 @@ import {
   canCaptureOccupant,
   canKingProduceWithQueen,
   findSymmetricPartnerPawn,
-  getBigfootCrossSquares,
+  getBigfootPathSquares,
   getCowboyShotTargets,
   getEligibleAugmentTargets,
   getEligibleGlobalAugmentIds,
@@ -2062,17 +2062,18 @@ export function reduceGameState(
       }
     }
 
-    // Bigfoot Prism + (cross 1-sq) shockwave stomp when off cooldown
+    // Bigfoot Prism: tramples the single front square passed through when off cooldown
+    const bigfootPathSquares = getBigfootPathSquares(chosen.from, chosen.to);
     if (
       piece.augment?.augmentId === KNIGHT_BIGFOOT_ID &&
-      getBigfootCrossSquares(chosen.to).length > 0 &&
+      bigfootPathSquares.length > 0 &&
       !(typeof piece.augment.data?.cooldownLeft === 'number' && piece.augment.data.cooldownLeft > 0)
     ) {
       const trampledPieceIds: PieceId[] = [];
       const trampledSquares: Square[] = [];
       const survivedRiderIds: PieceId[] = [];
 
-      for (const crossSq of getBigfootCrossSquares(chosen.to)) {
+      for (const crossSq of bigfootPathSquares) {
         if (isSquareBlocked(state, crossSq)) continue;
         const occId = state.board[crossSq] ?? null;
         const occ = occId ? state.pieces[occId] : undefined;

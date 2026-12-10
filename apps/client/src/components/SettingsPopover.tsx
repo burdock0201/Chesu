@@ -2,6 +2,7 @@ import { CLIENT_VERSION } from '@chesu/protocol';
 import React, { useRef } from 'react';
 import type { MoveSpeed } from '../motion/spring.js';
 import type { UpdateState } from '../net/updater.js';
+import type { PlayerProfileData } from '../state/profileStore.js';
 import { IconClose } from './icons.js';
 import type { PieceSetId } from './PieceSvg.js';
 
@@ -10,6 +11,7 @@ export type BoardThemeId = 'walnut' | 'sage' | 'slate';
 
 interface SettingsPopoverProps {
   open: boolean;
+  profile?: PlayerProfileData;
   surface: SurfaceMode;
   boardTheme: BoardThemeId;
   pieceSet: PieceSetId;
@@ -51,6 +53,7 @@ const MOVE_SPEEDS: { id: MoveSpeed; label: string }[] = [
 
 export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   open,
+  profile,
   surface,
   boardTheme,
   pieceSet,
@@ -104,6 +107,18 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             <IconClose />
           </button>
         </div>
+
+        {/* Profile Summary */}
+        {profile && (
+          <div className="setting-group" style={{ paddingBottom: '6px', borderBottom: '1px solid var(--line-hair)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="setting-label">프로필</span>
+              <span className="tnum" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 700, color: 'var(--hi)' }}>
+                {profile.id} · {profile.rating}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Surface Theme */}
         <div className="setting-group">

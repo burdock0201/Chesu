@@ -3,6 +3,7 @@ import {
   CLIENT_VERSION,
   PROTOCOL_VERSION,
   type ClientMessage,
+  type PlayerProfile,
   type ServerMessage,
 } from '@chesu/protocol';
 
@@ -32,10 +33,21 @@ function getOrCreateSessionId(): string {
 export class ChesuWsClient {
   private ws: WebSocket | null = null;
   private ackSeq = 1;
+  private profile: PlayerProfile = { name: 'PLAYER', rating: 1200 };
   readonly sessionId = getOrCreateSessionId();
 
   onStatusChange?: (status: WsConnectionStatus, detail?: string) => void;
   onMessage?: (msg: ServerMessage) => void;
+
+  setProfile(profile: PlayerProfile): void {
+    this.profile = {
+      name: profile.name.trim().slice(0, 16) || 'PLAYER',
+      rating: Math.max(100, Math.min(4000, Math.round(profile.rating))),
+    };
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.send({ type: 'UPDATE_PROFILE', profile: this.profile });
+    }
+  }
 
   connect(url: string): void {
     this.disconnect();
@@ -58,6 +70,7 @@ export class ChesuWsClient {
         protocolVersion: PROTOCOL_VERSION,
         rulesetHash: computeRulesetHash('classic-king-capture'),
         sessionId: this.sessionId,
+        profile: this.profile,
       });
     };
 

@@ -7,7 +7,7 @@ import type {
 } from '@chesu/engine';
 
 export const PROTOCOL_VERSION = 3;
-export const CLIENT_VERSION = '0.1.0';
+export const CLIENT_VERSION = '0.1.1';
 export const DEFAULT_SERVER_URL = 'wss://chesu-server-production.up.railway.app';
 
 export type TimeControlId = 'unlimited' | '10+0' | '5+3' | '3+2';
@@ -44,9 +44,16 @@ export interface CommittedEnvelope {
   serverTimeMs: number;
 }
 
+export interface PlayerProfile {
+  name: string;
+  rating: number;
+}
+
 export interface RoomPlayersInfo {
   wConnected: boolean;
   bConnected: boolean;
+  wProfile?: PlayerProfile;
+  bProfile?: PlayerProfile;
 }
 
 export type ClientMessage =
@@ -56,6 +63,11 @@ export type ClientMessage =
       protocolVersion: number;
       rulesetHash: string;
       sessionId: string;
+      profile?: PlayerProfile;
+    }
+  | {
+      type: 'UPDATE_PROFILE';
+      profile: PlayerProfile;
     }
   | {
       type: 'CREATE_ROOM';

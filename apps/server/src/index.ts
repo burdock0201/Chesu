@@ -6,6 +6,7 @@ import {
   CLIENT_VERSION,
   PROTOCOL_VERSION,
   type ClientMessage,
+  type PlayerProfile,
   type ServerMessage,
 } from '@chesu/protocol';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -24,6 +25,15 @@ export interface ChesuServerHandle {
 interface ConnectionContext {
   authed: boolean;
   sessionId: string | null;
+  profile: PlayerProfile;
+}
+
+function sanitizeProfile(p?: PlayerProfile): PlayerProfile {
+  const rawName = typeof p?.name === 'string' ? p.name.trim() : '';
+  const name = rawName.length > 0 ? rawName.slice(0, 16) : 'PLAYER';
+  const rawRating = typeof p?.rating === 'number' && Number.isFinite(p.rating) ? Math.round(p.rating) : 1200;
+  const rating = Math.max(100, Math.min(4000, rawRating));
+  return { name, rating };
 }
 
 function send(ws: WebSocket, msg: ServerMessage): void {
@@ -90,7 +100,7 @@ export function startChesuServer(
   }, 25_000);
 
   wss.on('connection', (ws) => {
-    contexts.set(ws, { authed: false, sessionId: null });
+    contexts.set(ws, { authed: false, sessionId: null, profile: { name: 'PLAYER', rating: 1200 } });
     isAlive.set(ws, true);
     ws.on('pong', () => {
       isAlive.set(ws, true);
@@ -142,6 +152,7 @@ export function startChesuServer(
 
         ctx.authed = true;
         ctx.sessionId = msg.sessionId;
+        ctx.profile = sanitizeProfile(msg.profile);
         send(ws, {
           type: 'HELLO_OK',
           sessionId: msg.sessionId,
@@ -162,13 +173,20 @@ export function startChesuServer(
       }
 
       switch (msg.type) {
+        case 'UPDATE_PROFILE': {
+          ctx.profile = sanitizeProfile(msg.profile);
+          roomManager.updateSessionProfile(ctx.sessionId, ctx.profile);
+          break;
+        }
+
         case 'CREATE_ROOM': {
           try {
             const room = roomManager.createRoom(
               ctx.sessionId,
               ws,
               msg.modeId,
-              msg.timeControlId
+              msg.timeControlId,
+              ctx.profile
             );
             send(ws, {
               type: 'ROOM_CREATED',
@@ -187,7 +205,7 @@ export function startChesuServer(
         }
 
         case 'JOIN_ROOM': {
-          const joined = roomManager.joinRoom(msg.roomCode, ctx.sessionId, ws);
+          const joined = roomManager.joinRoom(msg.roomCode, ctx.sessionId, ws, ctx.profile);
           if (!joined.ok) {
             send(ws, {
               type: 'ERROR',
@@ -208,7 +226,8 @@ export function startChesuServer(
               ctx.sessionId,
               ws,
               msg.modeId,
-              msg.timeControlId
+              msg.timeControlId,
+              ctx.profile
             );
             if (qm.matched) {
               qm.room.startMatch();

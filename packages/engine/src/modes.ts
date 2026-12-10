@@ -135,8 +135,24 @@ export const CLASSIC_KING_CAPTURE_MODE: GameMode = {
   winCheckers: [kingCaptureWinChecker],
 };
 
+export const CLASSIC_STANDARD_MODE: GameMode = {
+  id: 'classic-standard',
+  name: 'Chesu Mode 02 — Classic Standard',
+  enforceCheckLegality: false,
+  castlingThroughCheckAllowed: true,
+  ticketIntervalRounds: 0,
+  globalVoteIntervalRounds: 0,
+  preMatchFreeDrafts: 0,
+  midGameTicketConsumesTurn: true,
+  globalAugmentPool: [],
+  augmentPool: [],
+  moveFilters: [],
+  winCheckers: [kingCaptureWinChecker],
+};
+
 const modeRegistry = new Map<string, GameMode>([
   [CLASSIC_KING_CAPTURE_MODE.id, CLASSIC_KING_CAPTURE_MODE],
+  [CLASSIC_STANDARD_MODE.id, CLASSIC_STANDARD_MODE],
 ]);
 
 export function registerGameMode(mode: GameMode): void {

@@ -826,7 +826,7 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     });
   });
 
-  it('knight-bigfoot (Prism) crushes + cross 1-square enemies on landing, obeys 2-turn cooldown, respects Spy & Express', () => {
+  it('knight-bigfoot (Prism) tramples only the passed-over front square, obeys 2-turn cooldown, respects Spy & Express', () => {
     const s0 = cloneGameState(createMainTurnState());
     const wN = s0.pieces['w-N-b1']!;
     wN.augment = { augmentId: KNIGHT_BIGFOOT_ID, level: 1 };
@@ -834,55 +834,35 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     wN.square = algebraicToSquare('d3');
     s0.board[wN.square] = wN.id;
 
+    // d4 is the single passed-over front square along d3 -> e5
     const bR = s0.pieces['b-R-a8']!;
     s0.board[bR.square!] = null;
-    bR.square = algebraicToSquare('d5');
+    bR.square = algebraicToSquare('d4');
     s0.board[bR.square] = bR.id;
 
-    const bExp = s0.pieces['b-P-f7']!;
-    bExp.augment = { augmentId: PAWN_EXPRESS_ID, level: 1 };
-    s0.board[bExp.square!] = null;
-    bExp.square = algebraicToSquare('f5');
-    s0.board[bExp.square] = bExp.id;
-    const bQ = s0.pieces['b-Q-d8']!;
-    s0.board[bQ.square!] = null;
-    bQ.square = null;
-    bQ.mountedOnPieceId = bExp.id;
-    bExp.riderPieceId = bQ.id;
+    // d5 and f5 are landing-adjacent only — must NOT be trampled
+    const bN5 = s0.pieces['b-N-b8']!;
+    s0.board[bN5.square!] = null;
+    bN5.square = algebraicToSquare('d5');
+    s0.board[bN5.square] = bN5.id;
 
-    const bSpy = s0.pieces['b-P-e7']!;
-    bSpy.augment = {
-      augmentId: PAWN_SPY_ID,
-      level: 1,
-      data: { disguisedAs: 'B', disguiseTurnsLeft: 2 },
-    };
-    s0.board[bSpy.square!] = null;
-    bSpy.square = algebraicToSquare('e4');
-    s0.board[bSpy.square] = bSpy.id;
-
-    const wAlly = s0.pieces['w-P-e2']!;
-    s0.board[wAlly.square!] = null;
-    wAlly.square = algebraicToSquare('e6');
-    s0.board[wAlly.square] = wAlly.id;
+    const bB5 = s0.pieces['b-B-c8']!;
+    s0.board[bB5.square!] = null;
+    bB5.square = algebraicToSquare('f5');
+    s0.board[bB5.square] = bB5.id;
 
     const res = step(s0, 'w', 'd3', 'e5');
-    expect(res.state.board[algebraicToSquare('d5')]).toBeNull();
+    expect(res.state.board[algebraicToSquare('d4')]).toBeNull();
     expect(res.state.pieces[bR.id]?.square).toBeNull();
-    expect(res.state.pieces[bExp.id]?.square).toBeNull();
-    expect(res.state.board[algebraicToSquare('f5')]).toBe(bQ.id);
-    expect(res.state.board[algebraicToSquare('e4')]).toBe(bSpy.id);
-    expect(res.state.board[algebraicToSquare('e6')]).toBe(wAlly.id);
+    expect(res.state.board[algebraicToSquare('d5')]).toBe(bN5.id);
+    expect(res.state.board[algebraicToSquare('f5')]).toBe(bB5.id);
     expect(res.state.pieces[wN.id]?.augment?.data?.cooldownLeft).toBe(2);
 
-    // Stays 2 during Black's turn; ticks 2 -> 1 after White's 1st cooldown turn
+    // Stays 2 during Black's turn; ticks 2 -> 1 after White's 1st cooldown turn (d5 would be passed square of e5->c6, protected by cooldown)
     let cur = step(res.state, 'b', 'a7', 'a6').state;
     expect(cur.pieces[wN.id]?.augment?.data?.cooldownLeft).toBe(2);
-    const bH = cur.pieces['b-P-h7']!;
-    cur.board[bH.square!] = null;
-    bH.square = algebraicToSquare('d6');
-    cur.board[bH.square] = bH.id;
     cur = step(cur, 'w', 'e5', 'c6').state;
-    expect(cur.board[algebraicToSquare('d6')]).toBe(bH.id);
+    expect(cur.board[algebraicToSquare('d5')]).toBe(bN5.id);
     expect(cur.pieces[wN.id]?.augment?.data?.cooldownLeft).toBe(1);
 
     // Still 1 during Black's turn; ticks 1 -> 0 after White's 2nd cooldown turn
@@ -890,6 +870,50 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     expect(cur.pieces[wN.id]?.augment?.data?.cooldownLeft).toBe(1);
     cur = step(cur, 'w', 'c6', 'b4').state;
     expect(cur.pieces[wN.id]?.augment?.data).toBeUndefined();
+
+    // After cooldown clears, respects Express rider dismount & Spy immunity on the passed-over square
+    const s1 = cloneGameState(createMainTurnState());
+    const wN2 = s1.pieces['w-N-b1']!;
+    wN2.augment = { augmentId: KNIGHT_BIGFOOT_ID, level: 1 };
+    s1.board[wN2.square!] = null;
+    wN2.square = algebraicToSquare('d3');
+    s1.board[wN2.square] = wN2.id;
+
+    const bExp = s1.pieces['b-P-f7']!;
+    bExp.augment = { augmentId: PAWN_EXPRESS_ID, level: 1 };
+    s1.board[bExp.square!] = null;
+    bExp.square = algebraicToSquare('d4');
+    s1.board[bExp.square] = bExp.id;
+    const bQ = s1.pieces['b-Q-d8']!;
+    s1.board[bQ.square!] = null;
+    bQ.square = null;
+    bQ.mountedOnPieceId = bExp.id;
+    bExp.riderPieceId = bQ.id;
+
+    const expRes = step(s1, 'w', 'd3', 'e5');
+    expect(expRes.state.pieces[bExp.id]?.square).toBeNull();
+    expect(expRes.state.board[algebraicToSquare('d4')]).toBe(bQ.id);
+
+    const s2 = cloneGameState(createMainTurnState());
+    const wN3 = s2.pieces['w-N-b1']!;
+    wN3.augment = { augmentId: KNIGHT_BIGFOOT_ID, level: 1 };
+    s2.board[wN3.square!] = null;
+    wN3.square = algebraicToSquare('d3');
+    s2.board[wN3.square] = wN3.id;
+
+    const bSpy = s2.pieces['b-P-e7']!;
+    bSpy.augment = {
+      augmentId: PAWN_SPY_ID,
+      level: 1,
+      data: { disguisedAs: 'B', disguiseTurnsLeft: 2 },
+    };
+    s2.board[bSpy.square!] = null;
+    bSpy.square = algebraicToSquare('d4');
+    s2.board[bSpy.square] = bSpy.id;
+
+    const spyRes = step(s2, 'w', 'd3', 'e5');
+    expect(spyRes.state.board[algebraicToSquare('d4')]).toBe(bSpy.id);
+    expect(spyRes.state.pieces[wN3.id]?.augment?.data).toBeUndefined();
   });
 
   it('rook-gaze highlights immediately, executes after 2 opponent turns in sight (both W and B), resets on sight break, respects Spy/Express, and kills King', () => {
@@ -1410,29 +1434,52 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     expect(charmRes.state.board[algebraicToSquare('d5')]).toBe(bN.id);
   });
 
-  it('king-necromancer kills recent killer within range 3 and revives victim onto its square', () => {
+  it('king-necromancer only targets adjacent (range 1) killer and revives victim onto its square', () => {
+    // Distance 2 (e1 -> d3) must NOT allow Necromancy
+    const sFar = cloneGameState(createMainTurnState());
+    const kFar = sFar.pieces['w-K-e1']!;
+    kFar.augment = { augmentId: KING_NECROMANCER_ID, level: 1 };
+    const wNfar = sFar.pieces['w-N-b1']!;
+    sFar.board[wNfar.square!] = null;
+    wNfar.square = algebraicToSquare('d3');
+    sFar.board[wNfar.square] = wNfar.id;
+
+    const bQfar = sFar.pieces['b-Q-d8']!;
+    sFar.board[bQfar.square!] = null;
+    bQfar.square = algebraicToSquare('d5');
+    sFar.board[bQfar.square] = bQfar.id;
+
+    sFar.turn = 'b';
+    const killFar = step(sFar, 'b', 'd5', 'd3').state;
+    const farAttempt = reduceGameState(killFar, {
+      type: 'MOVE',
+      actor: 'w',
+      from: algebraicToSquare('e1'),
+      to: algebraicToSquare('d3'),
+    });
+    expect(farAttempt.ok).toBe(false);
+
+    // Distance 1 (e1 -> d2) executes Necromancy
     const s = cloneGameState(createMainTurnState());
     const k = s.pieces['w-K-e1']!;
     k.augment = { augmentId: KING_NECROMANCER_ID, level: 1 };
-    const wN = s.pieces['w-N-b1']!;
-    s.board[wN.square!] = null;
-    wN.square = algebraicToSquare('d3');
-    s.board[wN.square] = wN.id;
+    const wPd2 = s.pieces['w-P-d2']!;
+    expect(wPd2.square).toBe(algebraicToSquare('d2'));
 
     const bQ = s.pieces['b-Q-d8']!;
     s.board[bQ.square!] = null;
-    bQ.square = algebraicToSquare('d5');
+    bQ.square = algebraicToSquare('d4');
     s.board[bQ.square] = bQ.id;
 
     s.turn = 'b';
-    const kill = step(s, 'b', 'd5', 'd3').state;
-    expect(kill.pieces[wN.id]?.square).toBeNull();
+    const kill = step(s, 'b', 'd4', 'd2').state;
+    expect(kill.pieces[wPd2.id]?.square).toBeNull();
 
-    const nec = step(kill, 'w', 'e1', 'd3');
+    const nec = step(kill, 'w', 'e1', 'd2');
     expect(nec.state.board[algebraicToSquare('e1')]).toBe(k.id);
     expect(nec.state.pieces[bQ.id]?.square).toBeNull();
-    expect(nec.state.board[algebraicToSquare('d3')]).toBe(wN.id);
-    expect(nec.state.pieces[wN.id]?.square).toBe(algebraicToSquare('d3'));
+    expect(nec.state.board[algebraicToSquare('d2')]).toBe(wPd2.id);
+    expect(nec.state.pieces[wPd2.id]?.square).toBe(algebraicToSquare('d2'));
   });
 
   it('knight-cowboy sacrifices friendly Pawn to reload & fire stationary shot at enemy non-King', () => {
@@ -1768,5 +1815,19 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     expect(lastPeriodicEvents).not.toContainEqual(
       expect.objectContaining({ type: 'GLOBAL_VOTE_OPENED' })
     );
+  });
+
+  it('classic-standard mode starts in MAIN_TURN without tickets or global vote', () => {
+    const std = createInitialState('classic-standard');
+    expect(std.modeId).toBe('classic-standard');
+    expect(std.phase).toBe('MAIN_TURN');
+    expect(std.freeTickets).toEqual({ w: 0, b: 0 });
+    expect(std.tickets).toEqual({ w: 0, b: 0 });
+    expect(std.globalVote).toBeNull();
+
+    const r1 = step(std, 'w', 'e2', 'e4');
+    expect(r1.state.phase).toBe('MAIN_TURN');
+    expect(r1.events.some((e) => e.type === 'DRAFT_OPENED')).toBe(false);
+    expect(r1.events.some((e) => e.type === 'GLOBAL_VOTE_OPENED')).toBe(false);
   });
 });

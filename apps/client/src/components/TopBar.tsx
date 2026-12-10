@@ -19,6 +19,7 @@ interface TopBarProps {
   zenMode: boolean;
   onlineOpen: boolean;
   settingsOpen: boolean;
+  onReturnToLobby?: () => void;
   onToggleOnline: () => void;
   onFlipBoard: () => void;
   onToggleSound: () => void;
@@ -35,6 +36,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   zenMode,
   onlineOpen,
   settingsOpen,
+  onReturnToLobby,
   onToggleOnline,
   onFlipBoard,
   onToggleSound,
@@ -55,6 +57,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="chesu-topbar">
       <div className="topbar-left">
+        {onReturnToLobby && (
+          <button
+            type="button"
+            className="btn-tactile btn-secondary"
+            id="returnToLobbyBtn"
+            style={{ padding: '4px 10px', fontSize: '11.5px' }}
+            onClick={onReturnToLobby}
+          >
+            ← 로비
+          </button>
+        )}
         <span className="brand-wordmark">Chesu</span>
         {isOnlineMatch && roomCode ? (
           <button
