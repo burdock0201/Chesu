@@ -21,10 +21,10 @@ export const ROOK_GAZE_ID = 'rook-gaze';
 export const ROOK_HORIZON_ID = 'rook-horizon';
 export const QUEEN_PRODUCE_ID = 'queen-produce';
 export const QUEEN_CHARM_ID = 'queen-charm';
-export const KING_NECROMANCER_ID = 'king-necromancer';
+export const KNIGHT_BIGFOOT_ID = 'knight-bigfoot';
 
 // --- Prism Tier Personal Augment IDs (5) ---
-export const KNIGHT_BIGFOOT_ID = 'knight-bigfoot';
+export const KING_NECROMANCER_ID = 'king-necromancer';
 export const KNIGHT_COWBOY_ID = 'knight-cowboy';
 export const QUEEN_REGENT_ID = 'queen-regent';
 export const KING_SHOTGUN_ID = 'king-shotgun';

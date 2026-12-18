@@ -5,7 +5,9 @@ import { computeRulesetHash } from '@chesu/engine';
 import {
   CLIENT_VERSION,
   PROTOCOL_VERSION,
+  type AvatarPieceType,
   type ClientMessage,
+  type PlayerAvatar,
   type PlayerProfile,
   type ServerMessage,
 } from '@chesu/protocol';
@@ -28,12 +30,30 @@ interface ConnectionContext {
   profile: PlayerProfile;
 }
 
+const VALID_AVATAR_PIECES = new Set<AvatarPieceType>(['P', 'N', 'B', 'R', 'Q', 'K']);
+
+function sanitizeAvatar(raw?: PlayerAvatar): PlayerAvatar | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  if (raw.kind === 'image' && typeof raw.dataUrl === 'string') {
+    if (
+      raw.dataUrl.length <= 65_536 &&
+      /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(raw.dataUrl)
+    ) {
+      return { kind: 'image', dataUrl: raw.dataUrl };
+    }
+  }
+  const piece: AvatarPieceType =
+    raw.pieceType && VALID_AVATAR_PIECES.has(raw.pieceType) ? raw.pieceType : 'P';
+  return { kind: 'piece', pieceType: piece };
+}
+
 function sanitizeProfile(p?: PlayerProfile): PlayerProfile {
   const rawName = typeof p?.name === 'string' ? p.name.trim() : '';
   const name = rawName.length > 0 ? rawName.slice(0, 16) : 'PLAYER';
   const rawRating = typeof p?.rating === 'number' && Number.isFinite(p.rating) ? Math.round(p.rating) : 1200;
   const rating = Math.max(100, Math.min(4000, rawRating));
-  return { name, rating };
+  const avatar = sanitizeAvatar(p?.avatar);
+  return avatar ? { name, rating, avatar } : { name, rating };
 }
 
 function send(ws: WebSocket, msg: ServerMessage): void {
@@ -214,7 +234,9 @@ export function startChesuServer(
             });
             return;
           }
-          if (joined.room.isFull) {
+          if (joined.rejoined) {
+            joined.room.handleReconnect(ctx.sessionId, ws, -1);
+          } else if (joined.room.isFull) {
             joined.room.startMatch();
           }
           break;
@@ -291,6 +313,14 @@ export function startChesuServer(
           const room = roomManager.getRoom(msg.roomCode);
           if (room) {
             room.handleRematchRequest(ctx.sessionId);
+          }
+          break;
+        }
+
+        case 'CHAT_SEND': {
+          const room = roomManager.getRoom(msg.roomCode);
+          if (room) {
+            room.handleChat(ctx.sessionId, msg.text);
           }
           break;
         }

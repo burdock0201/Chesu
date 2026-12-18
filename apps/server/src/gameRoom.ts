@@ -12,6 +12,7 @@ import {
 } from '@chesu/engine';
 import {
   getTimeControl,
+  type ChatMessage,
   type ClockSnapshot,
   type CommittedEnvelope,
   type PlayerProfile,
@@ -24,6 +25,8 @@ import type { WebSocket } from 'ws';
 
 const LAG_TOLERANCE_PER_TURN_MS = 300;
 const NETWORK_TRANSIT_GRACE_MS = 120;
+const GLOBAL_VOTE_DURATION_MS = 20_000;
+const DISCONNECT_GRACE_MS = 60_000;
 
 export interface SeatBinding {
   sessionId: string;
@@ -41,11 +44,17 @@ export class GameRoom {
   envelopes: CommittedEnvelope[] = [];
   seats: Record<Color, SeatBinding | null> = { w: null, b: null };
   rematchRequests = new Set<Color>();
+  chatHistory: ChatMessage[] = [];
 
+  private chatSeq = 1;
   private wRemainingMs: number | null;
   private bRemainingMs: number | null;
   private turnStartedAtMs: number | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private voteTimer: ReturnType<typeof setTimeout> | null = null;
+  private voteDeadlineAtMs: number | null = null;
+  private disconnectTimers: Record<Color, ReturnType<typeof setTimeout> | null> = { w: null, b: null };
+  private disconnectDeadlines: Record<Color, number | null> = { w: null, b: null };
   private lastClockBroadcastAtMs = 0;
   readonly createdAtMs = Date.now();
   lastActivityAtMs = Date.now();
@@ -159,9 +168,72 @@ export class GameRoom {
     return { wMs: Math.round(wMs), bMs: Math.round(bMs), active };
   }
 
+  private clearVoteTimer(): void {
+    if (this.voteTimer) {
+      clearTimeout(this.voteTimer);
+      this.voteTimer = null;
+    }
+    this.voteDeadlineAtMs = null;
+  }
+
+  private clearDisconnectTimer(seat: Color): void {
+    const timer = this.disconnectTimers[seat];
+    if (timer) {
+      clearTimeout(timer);
+      this.disconnectTimers[seat] = null;
+    }
+    this.disconnectDeadlines[seat] = null;
+  }
+
+  private clearAllDisconnectTimers(): void {
+    this.clearDisconnectTimer('w');
+    this.clearDisconnectTimer('b');
+  }
+
+  private startGlobalVoteTimer(): void {
+    this.clearVoteTimer();
+    if (this.state.phase !== 'GLOBAL_VOTE' || !this.state.globalVote) return;
+    this.voteDeadlineAtMs = Date.now() + GLOBAL_VOTE_DURATION_MS;
+    this.voteTimer = setTimeout(() => {
+      this.voteTimer = null;
+      this.voteDeadlineAtMs = null;
+      if (this.state.phase !== 'GLOBAL_VOTE' || !this.state.globalVote) return;
+      const actor: Color =
+        this.state.globalVote.votes.w === null
+          ? 'w'
+          : this.state.globalVote.votes.b === null
+            ? 'b'
+            : 'w';
+      const action: AuthoritativeAction = {
+        type: 'VOTE_GLOBAL_AUGMENT',
+        actor,
+        agree: false,
+      };
+      const res = reduceGameState(this.state, action);
+      if (res.ok) {
+        this.state = res.state;
+        const envelope: CommittedEnvelope = {
+          version: this.state.version,
+          action,
+          events: res.events,
+          clocks: this.getClockSnapshot(),
+          serverTimeMs: Date.now(),
+        };
+        this.envelopes.push(envelope);
+        this.broadcast({
+          type: 'ENVELOPE_COMMITTED',
+          roomCode: this.roomCode,
+          envelope,
+        });
+      }
+    }, GLOBAL_VOTE_DURATION_MS + 400);
+  }
+
   startMatch(): void {
     this.lastActivityAtMs = Date.now();
+    this.clearAllDisconnectTimers();
     this.startClockLoop();
+    this.startGlobalVoteTimer();
 
     for (const seat of ['w', 'b'] as const) {
       this.sendToSeat(seat, {
@@ -174,6 +246,7 @@ export class GameRoom {
         clocks: this.getClockSnapshot(),
         version: this.state.version,
         players: this.playersInfo,
+        voteDeadlineAtMs: this.voteDeadlineAtMs,
       });
     }
   }
@@ -325,6 +398,7 @@ export class GameRoom {
           actor: seat,
           choiceIndex: command.choiceIndex,
           targetPieceId: command.targetPieceId,
+          secondaryTargetPieceId: command.secondaryTargetPieceId,
           sacrificePieceId: command.sacrificePieceId,
         };
         break;
@@ -440,6 +514,9 @@ export class GameRoom {
 
     this.state = res.state;
     this.lastActivityAtMs = Date.now();
+    if (this.state.phase !== 'GLOBAL_VOTE') {
+      this.clearVoteTimer();
+    }
 
     if (this.timeControl.initialMs !== null) {
       this.wRemainingMs = nextW;
@@ -448,12 +525,14 @@ export class GameRoom {
         this.turnStartedAtMs = null;
         if (this.state.phase === 'GAME_OVER') {
           this.stopClockLoop();
+          this.clearAllDisconnectTimers();
         }
       } else if ((willConsumeTurn || this.turnStartedAtMs === null) && this.state.ply >= 2) {
         this.turnStartedAtMs = now;
       }
     } else if (this.state.phase === 'GAME_OVER') {
       this.stopClockLoop();
+      this.clearAllDisconnectTimers();
     }
 
     const envelope: CommittedEnvelope = {
@@ -502,11 +581,94 @@ export class GameRoom {
     });
   }
 
+  private commitDisconnectForfeit(loser: Color): void {
+    this.clearDisconnectTimer(loser);
+    this.clearVoteTimer();
+    if (this.state.phase === 'GAME_OVER') return;
+    // Do not forfeit if the seat reconnected cleanly in the meantime
+    const binding = this.seats[loser];
+    if (binding?.ws && binding.ws.readyState === 1) return;
+
+    this.turnStartedAtMs = null;
+    this.stopClockLoop();
+    const res = reduceGameState(this.state, { type: 'DISCONNECT_FORFEIT', loser });
+    if (!res.ok) return;
+    this.state = res.state;
+    const envelope: CommittedEnvelope = {
+      version: this.state.version,
+      action: { type: 'DISCONNECT_FORFEIT', loser },
+      events: res.events,
+      clocks: this.getClockSnapshot(),
+      serverTimeMs: Date.now(),
+    };
+    this.envelopes.push(envelope);
+    this.broadcast({
+      type: 'ENVELOPE_COMMITTED',
+      roomCode: this.roomCode,
+      envelope,
+    });
+  }
+
+  handleSeatDisconnected(seat: Color): void {
+    const opp = opponentOf(seat);
+    if (this.state.phase === 'GAME_OVER') {
+      this.clearDisconnectTimer(seat);
+      this.sendToSeat(opp, {
+        type: 'OPPONENT_STATUS',
+        roomCode: this.roomCode,
+        connected: false,
+        graceEndsAtMs: null,
+      });
+      return;
+    }
+
+    this.clearDisconnectTimer(seat);
+    const graceEndsAtMs = Date.now() + DISCONNECT_GRACE_MS;
+    this.disconnectDeadlines[seat] = graceEndsAtMs;
+    this.disconnectTimers[seat] = setTimeout(() => {
+      this.commitDisconnectForfeit(seat);
+    }, DISCONNECT_GRACE_MS);
+
+    this.sendToSeat(opp, {
+      type: 'OPPONENT_STATUS',
+      roomCode: this.roomCode,
+      connected: false,
+      graceEndsAtMs,
+    });
+  }
+
+  handleChat(sessionId: string, rawText: string): void {
+    const seat = this.seatOfSession(sessionId);
+    if (!seat) return;
+    const text = typeof rawText === 'string' ? rawText.trim().slice(0, 140) : '';
+    if (!text) return;
+    const author = this.seats[seat]?.profile.name || 'PLAYER';
+    const message: ChatMessage = {
+      id: `${this.roomCode}-${this.chatSeq++}`,
+      author,
+      seat,
+      text,
+      timestampMs: Date.now(),
+    };
+    this.chatHistory.push(message);
+    if (this.chatHistory.length > 100) {
+      this.chatHistory.shift();
+    }
+    this.lastActivityAtMs = Date.now();
+    this.broadcast({
+      type: 'CHAT_MESSAGE',
+      roomCode: this.roomCode,
+      message,
+    });
+  }
+
   handleReconnect(sessionId: string, ws: WebSocket, lastVersion: number): boolean {
     const seat = this.seatOfSession(sessionId);
     if (!seat) return false;
 
     this.attachSocket(seat, ws);
+    this.clearDisconnectTimer(seat);
+    const opp = opponentOf(seat);
     const missed =
       lastVersion >= 0 && lastVersion <= this.state.version
         ? this.envelopes.filter((e) => e.version > lastVersion)
@@ -515,6 +677,7 @@ export class GameRoom {
     this.sendToSeat(seat, {
       type: 'STATE_HYDRATE',
       roomCode: this.roomCode,
+      modeId: this.modeId,
       seat,
       timeControlId: this.timeControlId,
       state: this.state,
@@ -523,12 +686,16 @@ export class GameRoom {
       missedEnvelopes: missed && missed.length > 0 ? missed : undefined,
       actionLog: this.envelopes.map((e) => e.action),
       players: this.playersInfo,
+      chatHistory: this.chatHistory,
+      voteDeadlineAtMs: this.voteDeadlineAtMs,
+      opponentGraceEndsAtMs: this.disconnectDeadlines[opp],
     });
 
-    this.sendToSeat(opponentOf(seat), {
+    this.sendToSeat(opp, {
       type: 'OPPONENT_STATUS',
       roomCode: this.roomCode,
       connected: true,
+      graceEndsAtMs: null,
     });
 
     return true;
@@ -588,5 +755,7 @@ export class GameRoom {
 
   dispose(): void {
     this.stopClockLoop();
+    this.clearVoteTimer();
+    this.clearAllDisconnectTimers();
   }
 }

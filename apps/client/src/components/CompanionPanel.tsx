@@ -67,6 +67,7 @@ export function getResultCopy(result: GameState['result']) {
     TIMEOUT: '시간 초과',
     DRAW_AGREED: '합의 무승부',
     STALEMATE: '스테일메이트',
+    DISCONNECT_FORFEIT: '연결 끊김',
   };
   return { title, reason: reasonMap[result.reason] };
 }

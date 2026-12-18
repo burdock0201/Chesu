@@ -1,6 +1,5 @@
 import {
   fileOf,
-  findSymmetricPartnerPawn,
   getAugment,
   getAugmentCooldown,
   getBigfootPathSquares,
@@ -59,6 +58,7 @@ interface ChessBoardProps {
   disableAnimation: boolean;
   targetingAugmentId?: string | null;
   eligibleTargetIds?: PieceId[];
+  pickedTargetIds?: PieceId[];
   onSelectAugmentTarget?: (pieceId: PieceId) => void;
   onHoverPiece?: (pieceId: PieceId | null) => void;
   onMove: (
@@ -197,6 +197,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = React.memo(({
   disableAnimation,
   targetingAugmentId = null,
   eligibleTargetIds = [],
+  pickedTargetIds = [],
   onSelectAugmentTarget,
   onHoverPiece,
   onMove,
@@ -2732,6 +2733,16 @@ export const ChessBoard: React.FC<ChessBoardProps> = React.memo(({
     return set;
   }, [targetingAugmentId, eligibleTargetIds, state.pieces]);
 
+  const pickedTargetSquares = useMemo(() => {
+    const set = new Set<Square>();
+    if (!targetingAugmentId || pickedTargetIds.length === 0) return set;
+    for (const pid of pickedTargetIds) {
+      const p = state.pieces[pid];
+      if (p && p.square !== null) set.add(p.square);
+    }
+    return set;
+  }, [targetingAugmentId, pickedTargetIds, state.pieces]);
+
   const previewTargetSquares = useMemo(() => {
     const set = new Set<Square>();
     if (!targetingAugmentId || hoverTargetSq === null) return set;
@@ -2740,12 +2751,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = React.memo(({
     const p = state.pieces[pid];
     if (!p || p.square === null) return set;
     set.add(p.square);
-    if (getAugment(targetingAugmentId)?.symmetricPair) {
-      const partner = findSymmetricPartnerPawn(state, p);
-      if (partner && partner.square !== null) {
-        set.add(partner.square);
-      }
-    }
     return set;
   }, [targetingAugmentId, hoverTargetSq, state, eligibleTargetSet]);
 
@@ -2843,6 +2848,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = React.memo(({
             const isLastTo = state.lastMove?.to === sq;
             const markerKind = selectedSquareMarkers.get(sq);
             const isThreatenedKing = threatenedSquares.has(sq);
+            const isPickedTarget = pickedTargetSquares.has(sq);
             const isEligibleTarget = eligibleTargetSquares.has(sq);
             const isPreviewTarget = previewTargetSquares.has(sq);
             const bigfootHit = bigfootPreviewSquares.get(sq);
@@ -2859,9 +2865,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = React.memo(({
             const fileChar = 'abcdefgh'[fileOf(sq)] ?? '';
             const rankChar = String(rankOf(sq) + 1);
 
+            const sqPieceId = state.board[sq];
+            const sqPiece = sqPieceId ? state.pieces[sqPieceId] : undefined;
+            const sqAugTier =
+              sqPiece?.augment && !getSpyDisguise(sqPiece)
+                ? getAugment(sqPiece.augment.augmentId)?.tier?.toLowerCase()
+                : undefined;
+
             const cls = [
               'board-sq',
               isLight ? 'is-light' : 'is-dark',
+              sqAugTier ? `is-aug-${sqAugTier}` : '',
               isSelected ? 'is-selected' : '',
               isHover ? 'is-hover-target' : '',
               isLastFrom ? 'is-last-from' : '',
@@ -2947,7 +2961,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = React.memo(({
                     </svg>
                   </>
                 )}
-                {isEligibleTarget && <div className="augment-target-ring" />}
+                {isPickedTarget ? (
+                  <div className="augment-target-ring is-picked" />
+                ) : isEligibleTarget ? (
+                  <div className="augment-target-ring" />
+                ) : null}
               </div>
             );
           })}

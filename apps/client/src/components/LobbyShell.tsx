@@ -1,15 +1,26 @@
 import {
+  GLOBAL_CHESS960_ID,
+  GLOBAL_FRIENDLY_FIRE_ID,
+  GLOBAL_MINI_BISHOP_ID,
+  GLOBAL_TRUE_EQUALITY_ID,
+  GLOBAL_UPRISING_ID,
   listAugments,
   type AugmentDefinition,
   type Color,
   type PieceType,
 } from '@chesu/engine';
-import { CLIENT_VERSION, type PlayerProfile } from '@chesu/protocol';
+import { CLIENT_VERSION, type PlayerAvatar, type PlayerProfile } from '@chesu/protocol';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MoveSpeed } from '../motion/spring.js';
 import type { UpdateState } from '../net/updater.js';
 import type { WsConnectionStatus } from '../net/wsClient.js';
-import { sanitizeProfileId, type PlayerProfileData } from '../state/profileStore.js';
+import {
+  cropImageToSquareDataUrl,
+  randomPieceAvatar,
+  sanitizeProfileId,
+  type PlayerProfileData,
+} from '../state/profileStore.js';
+import { AvatarSquare } from './AvatarSquare.js';
 import { MonolithPiece } from './MonolithPiece.js';
 import { PieceSvg, type PieceSetId } from './PieceSvg.js';
 import type { BoardThemeId, SurfaceMode } from './SettingsPopover.js';
@@ -33,6 +44,7 @@ export interface OnlineErrorSignal {
 export interface LobbyShellProps {
   profile: PlayerProfileData;
   onChangeProfileId: (nextId: string) => void;
+  onChangeProfileAvatar: (nextAvatar: PlayerAvatar) => void;
 
   surface: SurfaceMode;
   boardTheme: BoardThemeId;
@@ -181,7 +193,7 @@ const pitchEase = cubicBezier(0.28, 0, 0.10, 1);
 
 function getPieceTags(aug: AugmentDefinition): string[] {
   const tags: string[] = [];
-  if (aug.symmetricPair) tags.push('대칭 2기');
+  if (aug.symmetricPair) tags.push('자유 2기');
   if (aug.id === 'pawn-suicide' || aug.oneShot) tags.push('1기 한정');
   if (aug.id === 'queen-produce' || aug.id === 'knight-bigfoot' || aug.id === 'king-shotgun') {
     tags.push('쿨타임');
@@ -189,6 +201,28 @@ function getPieceTags(aug: AugmentDefinition): string[] {
   if (aug.id === 'bishop-edgerunner') tags.push('1턴 충전');
   if (aug.id === 'global-chess960') tags.push('왕 보호 배치');
   return tags;
+}
+
+function renderCodexPiece(aug: AugmentDefinition, owner: Color): React.ReactNode {
+  if (aug.scope === 'GLOBAL') {
+    if (aug.id === GLOBAL_MINI_BISHOP_ID) {
+      return <MonolithPiece owner={owner} type="P" isMiniBishop />;
+    }
+    if (aug.id === GLOBAL_UPRISING_ID) {
+      return <MonolithPiece owner={owner} type="P" augmentId={GLOBAL_UPRISING_ID} />;
+    }
+    if (aug.id === GLOBAL_FRIENDLY_FIRE_ID) {
+      return <MonolithPiece owner={owner} type="N" augmentId={GLOBAL_FRIENDLY_FIRE_ID} />;
+    }
+    if (aug.id === GLOBAL_CHESS960_ID) {
+      return <MonolithPiece owner={owner} type="R" augmentId={GLOBAL_CHESS960_ID} />;
+    }
+    if (aug.id === GLOBAL_TRUE_EQUALITY_ID) {
+      return <MonolithPiece owner={owner} type="P" augmentId={GLOBAL_TRUE_EQUALITY_ID} />;
+    }
+    return <MonolithPiece owner={owner} type="P" augmentId={aug.id} />;
+  }
+  return <MonolithPiece owner={owner} type={aug.pieceType ?? 'P'} augmentId={aug.id} />;
 }
 
 function RawMonolithBody({
@@ -339,6 +373,7 @@ const MiniBoardPreview: React.FC<{
 export const LobbyShell: React.FC<LobbyShellProps> = ({
   profile,
   onChangeProfileId,
+  onChangeProfileAvatar,
   surface,
   boardTheme,
   pieceSet,
@@ -425,9 +460,11 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
   const [codexIndex, setCodexIndex] = useState(0);
   const [codexColor, setCodexColor] = useState<Color>('w');
 
-  // B2 Settings note & Profile draft
+  // B2 Settings note, tabs & Profile draft
+  const [settingsTab, setSettingsTab] = useState<'general' | 'profile'>('general');
   const [settingsNote, setSettingsNote] = useState('');
   const [profileDraft, setProfileDraft] = useState(profile.id);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
   const volumeTrackRef = useRef<HTMLDivElement | null>(null);
   const volumeDragRef = useRef(false);
 
@@ -436,6 +473,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
   }, [profile.id]);
 
   // DOM refs for rAF elevator & parallax
+  const rigRef = useRef<HTMLDivElement | null>(null);
   const deepShaftRef = useRef<HTMLDivElement | null>(null);
   const shaftWorldRef = useRef<HTMLDivElement | null>(null);
   const fgGirderRef = useRef<HTMLDivElement | null>(null);
@@ -550,6 +588,10 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
   const applySpatialTransforms = useCallback(() => {
     const { y, pitch: p } = cameraRef.current;
 
+    if (rigRef.current) {
+      const originY = Math.max(12, Math.min(88, 50 - y * 0.12));
+      rigRef.current.style.perspectiveOrigin = `50% ${originY.toFixed(1)}%`;
+    }
     if (deepShaftRef.current) {
       deepShaftRef.current.style.transform = `translate3d(0, ${(-y * 0.42).toFixed(2)}vh, 0)`;
     }
@@ -875,7 +917,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
         window.setTimeout(() => {
           setMatchPhase('entering');
           onCompleteMatchReveal();
-        }, 3100)
+        }, 4000)
       );
     };
 
@@ -1011,10 +1053,15 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
       return;
     }
 
-    if (selectedMode !== m) {
+    if (selectedMode === m) {
       if (roomCode) onCancelRoom();
-      setSelectedMode(m);
+      setSelectedMode(null);
+      if (flashMode === m) setFlashMode(null);
+      return;
     }
+
+    if (roomCode) onCancelRoom();
+    setSelectedMode(m);
     triggerSelectFlash(m);
   };
 
@@ -1062,7 +1109,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
         </defs>
       </svg>
 
-      <div className="viewport-rig">
+      <div className="viewport-rig" ref={rigRef}>
         {/* LAYER 0 */}
         <div className="deep-shaft-layer" ref={deepShaftRef} aria-hidden="true">
           <div className="deep-cable c1" />
@@ -1138,14 +1185,14 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                           <div className="aug-card c-gold" style={{ left: '266px', top: '64px' }}>
                             <div className="aug-card-bar" style={{ background: '#d1a14c' }} />
                             <div className="aug-card-icon">
-                              <MonolithPiece owner="b" type="R" augmentId="rook-gaze" />
+                              <MonolithPiece owner="w" type="N" augmentId="knight-bigfoot" />
                             </div>
                             <div className="aug-card-tier" style={{ color: '#d1a14c' }}>GOLD</div>
                           </div>
                           <div className="aug-card c-prism" style={{ left: '326px', top: '88px' }}>
                             <div className="aug-card-bar" style={{ background: '#9f89d6' }} />
                             <div className="aug-card-icon">
-                              <MonolithPiece owner="w" type="N" augmentId="knight-bigfoot" />
+                              <MonolithPiece owner="b" type="K" augmentId="king-necromancer" />
                             </div>
                             <div className="aug-card-tier" style={{ color: '#9f89d6' }}>PRISM</div>
                           </div>
@@ -1483,6 +1530,9 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
 
           {/* UPPER SHAFT GAP */}
           <div className="shaft-gap gap-upper" aria-hidden="true">
+            <div className="gap-back-wall" />
+            <div className="gap-wall-left" />
+            <div className="gap-wall-right" />
             <div className="gap-slab top" />
             <div className="gap-rib" style={{ top: '18%' }} />
             <div className="gap-rib" style={{ top: '38%' }} />
@@ -1685,13 +1735,16 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
               </nav>
 
               <div className="footer-meta tnum">
-                v{CLIENT_VERSION} · {profile.id} ({profile.rating})
+                v{CLIENT_VERSION} {profile.id} ({profile.rating})
               </div>
             </aside>
           </section>
 
           {/* LOWER SHAFT GAP */}
           <div className="shaft-gap gap-lower" aria-hidden="true">
+            <div className="gap-back-wall" />
+            <div className="gap-wall-left" />
+            <div className="gap-wall-right" />
             <div className="gap-slab top" />
             <div className="gap-rib" style={{ top: '18%' }} />
             <div className="gap-rib" style={{ top: '38%' }} />
@@ -1716,102 +1769,98 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                     ← 뒤로
                   </button>
                   <h2 className="settings-heading">설정</h2>
+                  <div className="settings-tab-row" role="tablist" aria-label="설정 탭">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={settingsTab === 'general'}
+                      className={`settings-tab-btn${settingsTab === 'general' ? ' is-active' : ''}`}
+                      onClick={() => setSettingsTab('general')}
+                    >
+                      일반
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={settingsTab === 'profile'}
+                      className={`settings-tab-btn${settingsTab === 'profile' ? ' is-active' : ''}`}
+                      onClick={() => setSettingsTab('profile')}
+                    >
+                      프로필
+                    </button>
+                  </div>
                 </div>
                 <div className="settings-h-right">
                   <span className="settings-note" aria-live="polite">{settingsNote}</span>
-                  <button
-                    type="button"
-                    className="reset-btn"
-                    onClick={() => {
-                      onResetSettings();
-                      setSettingsNote('기본값으로 되돌렸습니다');
-                      window.setTimeout(() => setSettingsNote(''), 1800);
-                    }}
-                  >
-                    초기화
-                  </button>
+                  {settingsTab === 'general' && (
+                    <button
+                      type="button"
+                      className="reset-btn"
+                      onClick={() => {
+                        onResetSettings();
+                        setSettingsNote('기본값으로 되돌렸습니다');
+                        window.setTimeout(() => setSettingsNote(''), 1800);
+                      }}
+                    >
+                      초기화
+                    </button>
+                  )}
                 </div>
               </header>
 
-              <div className="settings-grid">
-                {/* Left Panel: Display & Board */}
-                <div className="settings-panel">
-                  <div className="panel-caption">화면 및 보드</div>
-                  <MiniBoardPreview boardTheme={boardTheme} surface={surface} pieceSet={pieceSet} />
-
-                  <div className="setting-group">
-                    <span className="setting-label">테마</span>
-                    <div className="seg-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-                      {(['gray', 'light', 'dark'] as const).map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          className={`seg-btn${surface === s ? ' is-active' : ''}`}
-                          onClick={() => onChangeSurface(s)}
-                        >
-                          {SURFACE_PALETTES[s].label}
-                        </button>
-                      ))}
+              {settingsTab === 'profile' ? (
+                <div className="profile-studio-card">
+                  <div className="profile-avatar-col">
+                    <AvatarSquare avatar={profile.avatar} size={124} owner="w" />
+                    <div className="profile-avatar-btns">
+                      <button
+                        type="button"
+                        className="profile-mini-btn"
+                        onClick={() => {
+                          onChangeProfileAvatar(
+                            randomPieceAvatar(
+                              profile.avatar.kind === 'piece' ? profile.avatar.pieceType : undefined
+                            )
+                          );
+                          setSettingsNote('프로필 기물을 변경했습니다');
+                          window.setTimeout(() => setSettingsNote(''), 1800);
+                        }}
+                      >
+                        랜덤 기물
+                      </button>
+                      <button
+                        type="button"
+                        className="profile-mini-btn"
+                        onClick={() => avatarFileInputRef.current?.click()}
+                      >
+                        사진 올리기
+                      </button>
+                      <input
+                        ref={avatarFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!f) return;
+                          void cropImageToSquareDataUrl(f, 160)
+                            .then((dataUrl) => {
+                              onChangeProfileAvatar({ kind: 'image', dataUrl });
+                              setSettingsNote('프로필 사진을 적용했습니다');
+                              window.setTimeout(() => setSettingsNote(''), 1800);
+                            })
+                            .catch((err) => {
+                              setSettingsNote(
+                                err instanceof Error ? err.message : '이미지 변환에 실패했습니다'
+                              );
+                            });
+                        }}
+                      />
                     </div>
                   </div>
 
-                  <div className="setting-group">
-                    <span className="setting-label">체스판</span>
-                    <div className="swatch-grid">
-                      {(['walnut', 'sage', 'slate'] as const).map((b) => (
-                        <button
-                          key={b}
-                          type="button"
-                          className={`swatch-btn${boardTheme === b ? ' is-active' : ''}`}
-                          onClick={() => onChangeBoardTheme(b)}
-                        >
-                          <span className="swatch-preview">
-                            <span style={{ background: BOARD_PALETTES[b].light }} />
-                            <span style={{ background: BOARD_PALETTES[b].dark }} />
-                          </span>
-                          <span>{BOARD_PALETTES[b].label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="setting-group">
-                    <span className="setting-label">기물</span>
-                    <div className="seg-row" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
-                      {(['monolith', 'chessnut', 'cburnett', 'kosal'] as const).map((ps) => (
-                        <button
-                          key={ps}
-                          type="button"
-                          className={`seg-btn${pieceSet === ps ? ' is-active' : ''}`}
-                          onClick={() => onChangePieceSet(ps)}
-                        >
-                          {PIECE_LABELS_MAP[ps]}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="setting-group">
-                    <span className="setting-label">이동 속도</span>
-                    <div className="seg-row" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
-                      {(['fast', 'normal', 'smooth', 'off'] as const).map((sp) => (
-                        <button
-                          key={sp}
-                          type="button"
-                          className={`seg-btn${moveSpeed === sp ? ' is-active' : ''}`}
-                          onClick={() => onChangeMoveSpeed(sp)}
-                        >
-                          {SPEED_LABELS[sp]}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Panel: Profile + Audio, Controls & Network/Updater */}
-                <div className="settings-panel">
-                  <div className="panel-caption">프로필</div>
-                  <div className="profile-card">
+                  <div className="profile-studio-fields">
                     <div className="setting-group">
                       <span className="setting-label">플레이어 아이디</span>
                       <input
@@ -1835,128 +1884,212 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                         }}
                       />
                     </div>
-                    <div className="profile-rating-box">
-                      <span className="setting-label">레이팅</span>
-                      <div className="profile-rating-val" id="profileRatingVal">{profile.rating}</div>
-                      <div className="profile-record">
-                        {profile.wins}승 · {profile.losses}패 · {profile.draws}무
+
+                    <div className="profile-rating-strip">
+                      <div>
+                        <span className="setting-label">레이팅</span>
+                        <div className="profile-rating-val tnum" id="profileRatingVal">
+                          {profile.rating}
+                        </div>
+                      </div>
+                      <div className="profile-record tnum">
+                        {profile.wins}승 {profile.losses}패 {profile.draws}무
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="settings-grid">
+                  {/* Left Panel: Display & Board */}
+                  <div className="settings-panel">
+                    <div className="panel-caption">화면 및 보드</div>
+                    <MiniBoardPreview boardTheme={boardTheme} surface={surface} pieceSet={pieceSet} />
+
+                    <div className="setting-group">
+                      <span className="setting-label">테마</span>
+                      <div className="seg-row" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+                        {(['gray', 'light', 'dark'] as const).map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            className={`seg-btn${surface === s ? ' is-active' : ''}`}
+                            onClick={() => onChangeSurface(s)}
+                          >
+                            {SURFACE_PALETTES[s].label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="setting-group">
+                      <span className="setting-label">체스판</span>
+                      <div className="swatch-grid">
+                        {(['walnut', 'sage', 'slate'] as const).map((b) => (
+                          <button
+                            key={b}
+                            type="button"
+                            className={`swatch-btn${boardTheme === b ? ' is-active' : ''}`}
+                            onClick={() => onChangeBoardTheme(b)}
+                          >
+                            <span className="swatch-preview">
+                              <span style={{ background: BOARD_PALETTES[b].light }} />
+                              <span style={{ background: BOARD_PALETTES[b].dark }} />
+                            </span>
+                            <span>{BOARD_PALETTES[b].label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="setting-group">
+                      <span className="setting-label">기물</span>
+                      <div className="seg-row" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+                        {(['monolith', 'chessnut', 'cburnett', 'kosal'] as const).map((ps) => (
+                          <button
+                            key={ps}
+                            type="button"
+                            className={`seg-btn${pieceSet === ps ? ' is-active' : ''}`}
+                            onClick={() => onChangePieceSet(ps)}
+                          >
+                            {PIECE_LABELS_MAP[ps]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="setting-group">
+                      <span className="setting-label">이동 속도</span>
+                      <div className="seg-row" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+                        {(['fast', 'normal', 'smooth', 'off'] as const).map((sp) => (
+                          <button
+                            key={sp}
+                            type="button"
+                            className={`seg-btn${moveSpeed === sp ? ' is-active' : ''}`}
+                            onClick={() => onChangeMoveSpeed(sp)}
+                          >
+                            {SPEED_LABELS[sp]}
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </div>
 
-                  <div className="panel-caption" style={{ marginTop: '2px' }}>오디오 · 조작</div>
+                  {/* Right Panel: Audio, Controls & Network/Updater */}
+                  <div className="settings-panel">
+                    <div className="panel-caption">오디오 및 조작</div>
 
-                  <div className="setting-group">
-                    <div className="vol-row">
-                      <div
-                        ref={volumeTrackRef}
-                        className="scrubber-track"
-                        role="slider"
-                        aria-label="효과음 음량"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={Math.round(soundVolume * 100)}
-                        tabIndex={0}
-                        onPointerDown={(e) => {
-                          volumeDragRef.current = true;
-                          try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-                          handleVolumeX(e.clientX);
-                        }}
-                        onPointerMove={(e) => {
-                          if (volumeDragRef.current) handleVolumeX(e.clientX);
-                        }}
-                        onPointerUp={() => { volumeDragRef.current = false; }}
-                        onPointerCancel={() => { volumeDragRef.current = false; }}
-                      >
-                        <div className="scrubber-fill" style={{ transform: `scaleX(${soundEnabled ? soundVolume : 0})` }} />
-                        <div className="scrubber-label">
-                          <span>효과음 음량</span>
-                          <span className="tnum" style={{ fontFamily: 'var(--font-mono)' }}>
-                            {soundEnabled ? `${Math.round(soundVolume * 100)}%` : '음소거'}
-                          </span>
+                    <div className="setting-group">
+                      <div className="vol-row">
+                        <div
+                          ref={volumeTrackRef}
+                          className="scrubber-track"
+                          role="slider"
+                          aria-label="효과음 음량"
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(soundVolume * 100)}
+                          tabIndex={0}
+                          onPointerDown={(e) => {
+                            volumeDragRef.current = true;
+                            try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                            handleVolumeX(e.clientX);
+                          }}
+                          onPointerMove={(e) => {
+                            if (volumeDragRef.current) handleVolumeX(e.clientX);
+                          }}
+                          onPointerUp={() => { volumeDragRef.current = false; }}
+                          onPointerCancel={() => { volumeDragRef.current = false; }}
+                        >
+                          <div className="scrubber-fill" style={{ transform: `scaleX(${soundEnabled ? soundVolume : 0})` }} />
+                          <div className="scrubber-label">
+                            <span>효과음 음량</span>
+                            <span className="tnum" style={{ fontFamily: 'var(--font-mono)' }}>
+                              {soundEnabled ? `${Math.round(soundVolume * 100)}%` : '음소거'}
+                            </span>
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          className={`mute-btn${!soundEnabled || soundVolume === 0 ? ' is-muted' : ''}`}
+                          onClick={onToggleSoundEnabled}
+                        >
+                          {soundEnabled ? '음소거' : '해제'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="toggle-row">
+                      <span className="setting-label">로컬 턴 자동 회전</span>
+                      <button
+                        type="button"
+                        className={`toggle-pill${autoFlipLocal ? ' is-on' : ''}`}
+                        onClick={onToggleAutoFlipLocal}
+                      >
+                        {autoFlipLocal ? '켜짐' : '꺼짐'}
+                      </button>
+                    </div>
+
+                    <div className="toggle-row">
+                      <span className="setting-label">전환 모션</span>
+                      <button
+                        type="button"
+                        className={`toggle-pill${!motionReduced ? ' is-on' : ''}`}
+                        onClick={onToggleMotionReduced}
+                      >
+                        {motionReduced ? '최소' : '표준'}
+                      </button>
+                    </div>
+
+                    <div className="setting-group">
+                      <span className="setting-label">서버 주소</span>
+                      <div className="server-url-row">
+                        <input
+                          type="text"
+                          className="server-url-input"
+                          id="lobbyWsUrlInput"
+                          value={wsUrl}
+                          placeholder={defaultWsUrl}
+                          onChange={(e) => onChangeWsUrl(e.target.value)}
+                        />
+                        {wsUrl !== defaultWsUrl && (
+                          <button
+                            type="button"
+                            className="btn-mini"
+                            onClick={() => onChangeWsUrl(defaultWsUrl)}
+                          >
+                            기본
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="settings-version-row">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        <span className="setting-label tnum" style={{ fontFamily: 'var(--font-mono)' }}>
+                          Chesu v{CLIENT_VERSION} {wsStatus === 'connected' ? '서버 연결됨' : '대기'}
+                        </span>
+                        {updateStatusNote && (
+                          <span style={{ fontSize: '11px', color: 'var(--lobby-ink-soft)' }}>
+                            {updateStatusNote}
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
-                        className={`mute-btn${!soundEnabled || soundVolume === 0 ? ' is-muted' : ''}`}
-                        onClick={onToggleSoundEnabled}
+                        className="reset-btn"
+                        disabled={!isDesktop || updateState === 'checking' || updateState === 'downloading'}
+                        onClick={onCheckUpdates}
                       >
-                        {soundEnabled ? '음소거' : '해제'}
+                        {updateState === 'checking'
+                          ? '확인 중...'
+                          : isDesktop
+                            ? '업데이트 확인'
+                            : '데스크톱 전용'}
                       </button>
                     </div>
                   </div>
-
-                  <div className="toggle-row">
-                    <span className="setting-label">로컬 턴 자동 회전</span>
-                    <button
-                      type="button"
-                      className={`toggle-pill${autoFlipLocal ? ' is-on' : ''}`}
-                      onClick={onToggleAutoFlipLocal}
-                    >
-                      {autoFlipLocal ? '켜짐' : '꺼짐'}
-                    </button>
-                  </div>
-
-                  <div className="toggle-row">
-                    <span className="setting-label">전환 모션</span>
-                    <button
-                      type="button"
-                      className={`toggle-pill${!motionReduced ? ' is-on' : ''}`}
-                      onClick={onToggleMotionReduced}
-                    >
-                      {motionReduced ? '최소' : '표준'}
-                    </button>
-                  </div>
-
-                  <div className="setting-group">
-                    <span className="setting-label">서버 주소</span>
-                    <div className="server-url-row">
-                      <input
-                        type="text"
-                        className="server-url-input"
-                        id="lobbyWsUrlInput"
-                        value={wsUrl}
-                        placeholder={defaultWsUrl}
-                        onChange={(e) => onChangeWsUrl(e.target.value)}
-                      />
-                      {wsUrl !== defaultWsUrl && (
-                        <button
-                          type="button"
-                          className="btn-mini"
-                          onClick={() => onChangeWsUrl(defaultWsUrl)}
-                        >
-                          기본
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="settings-version-row">
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                      <span className="setting-label tnum" style={{ fontFamily: 'var(--font-mono)' }}>
-                        Chesu v{CLIENT_VERSION} · {wsStatus === 'connected' ? '서버 연결됨' : '대기'}
-                      </span>
-                      {updateStatusNote && (
-                        <span style={{ fontSize: '11px', color: 'var(--lobby-ink-soft)' }}>
-                          {updateStatusNote}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="reset-btn"
-                      disabled={!isDesktop || updateState === 'checking' || updateState === 'downloading'}
-                      onClick={onCheckUpdates}
-                    >
-                      {updateState === 'checking'
-                        ? '확인 중...'
-                        : isDesktop
-                          ? '업데이트 확인'
-                          : '데스크톱 전용'}
-                    </button>
-                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </section>
         </div>
@@ -2029,12 +2162,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                     onClick={() => setCodexIndex(idx)}
                   >
                     <span className="codex-thumb">
-                      <MonolithPiece
-                        owner="w"
-                        type={pType}
-                        augmentId={aug.scope === 'PIECE' ? aug.id : undefined}
-                        isMiniBishop={aug.id === 'global-mini-bishop'}
-                      />
+                      {renderCodexPiece(aug, 'w')}
                     </span>
                     <span className="codex-row-name">{aug.name}</span>
                     <span className="codex-row-meta">
@@ -2073,12 +2201,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                     </button>
                   </div>
                   <div className="specimen-svg-wrap">
-                    <MonolithPiece
-                      owner={codexColor}
-                      type={activeAugment.pieceType ?? 'P'}
-                      augmentId={activeAugment.scope === 'PIECE' ? activeAugment.id : undefined}
-                      isMiniBishop={activeAugment.id === 'global-mini-bishop'}
-                    />
+                    {renderCodexPiece(activeAugment, codexColor)}
                   </div>
                 </div>
                 <div className="detail-body">
@@ -2089,7 +2212,7 @@ export const LobbyShell: React.FC<LobbyShellProps> = ({
                     <span>
                       {activeAugment.scope === 'GLOBAL'
                         ? '글로벌'
-                        : `${TIER_LABELS[activeAugment.tier ?? 'SILVER']} · ${PIECE_LABELS[activeAugment.pieceType ?? 'P']}`}
+                        : `${TIER_LABELS[activeAugment.tier ?? 'SILVER']} ${PIECE_LABELS[activeAugment.pieceType ?? 'P']}`}
                     </span>
                   </div>
                   <h2 className="detail-name">{activeAugment.name}</h2>

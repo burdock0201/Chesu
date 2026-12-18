@@ -8,6 +8,7 @@ import {
   computeRulesetHash,
   createInitialState,
   getAllLegalMoves,
+  getAugment,
   getCandidateMovesForPiece,
   getEligibleGlobalAugmentIds,
   getPieceAttackSquares,
@@ -441,12 +442,21 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     expect(canPass.state.freeTickets.w).toBe(0);
     expect(canPass.state.phase).toBe('MAIN_TURN');
 
-    // Apply Spy to d2 -> symmetrically applies to e2 as well!
+    // Apply Spy freely to d2 and f2 -> applies sequentially to both chosen pawns
+    const missingSecond = reduceGameState(s, {
+      type: 'APPLY_AUGMENT',
+      actor: 'w',
+      choiceIndex: 0,
+      targetPieceId: 'w-P-d2',
+    });
+    expect(missingSecond.ok).toBe(false);
+
     const applyRes = reduceGameState(s, {
       type: 'APPLY_AUGMENT',
       actor: 'w',
       choiceIndex: 0,
       targetPieceId: 'w-P-d2',
+      secondaryTargetPieceId: 'w-P-f2',
     });
     expect(applyRes.ok).toBe(true);
     if (!applyRes.ok) return;
@@ -455,15 +465,18 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     expect(s.turn).toBe('w'); // does NOT consume turn
     expect(s.freeTickets.w).toBe(0);
     expect(s.pieces['w-P-d2']?.augment?.augmentId).toBe(PAWN_SPY_ID);
-    expect(s.pieces['w-P-e2']?.augment?.augmentId).toBe(PAWN_SPY_ID);
+    expect(s.pieces['w-P-f2']?.augment?.augmentId).toBe(PAWN_SPY_ID);
+    expect(s.pieces['w-P-e2']?.augment).toBeNull();
     expect(s.history).toHaveLength(0);
 
-    // Remove h2 pawn -> applying Assassin to a2 applies to 1 pawn only
+    // Leave only 1 eligible unaugmented pawn (a2) -> applying Assassin to a2 succeeds with 1 target only
     const custom = cloneGameState(s);
     custom.freeTickets.w = 1;
-    const h2 = custom.pieces['w-P-h2']!;
-    custom.board[h2.square!] = null;
-    h2.square = null;
+    for (const pid of ['w-P-b2', 'w-P-c2', 'w-P-e2', 'w-P-g2', 'w-P-h2']) {
+      const p = custom.pieces[pid]!;
+      custom.board[p.square!] = null;
+      p.square = null;
+    }
 
     const open2 = reduceGameState(custom, {
       type: 'OPEN_DRAFT',
@@ -523,6 +536,7 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
       actor: 'w',
       choiceIndex: 0,
       targetPieceId: 'w-P-a2',
+      secondaryTargetPieceId: 'w-P-b2',
     });
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
@@ -826,7 +840,9 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     });
   });
 
-  it('knight-bigfoot (Prism) tramples only the passed-over front square, obeys 2-turn cooldown, respects Spy & Express', () => {
+  it('knight-bigfoot (Gold) tramples only the passed-over front square, obeys 2-turn cooldown, respects Spy & Express, and swapped tiers with king-necromancer (Prism)', () => {
+    expect(getAugment(KNIGHT_BIGFOOT_ID)?.tier).toBe('GOLD');
+    expect(getAugment(KING_NECROMANCER_ID)?.tier).toBe('PRISM');
     const s0 = cloneGameState(createMainTurnState());
     const wN = s0.pieces['w-N-b1']!;
     wN.augment = { augmentId: KNIGHT_BIGFOOT_ID, level: 1 };
@@ -1829,5 +1845,19 @@ describe('@chesu/engine Mode 1 + Augment System', () => {
     expect(r1.state.phase).toBe('MAIN_TURN');
     expect(r1.events.some((e) => e.type === 'DRAFT_OPENED')).toBe(false);
     expect(r1.events.some((e) => e.type === 'GLOBAL_VOTE_OPENED')).toBe(false);
+  });
+
+  it('DISCONNECT_FORFEIT ends match with winner and domain event', () => {
+    const s = createMainTurnState();
+    const res = reduceGameState(s, { type: 'DISCONNECT_FORFEIT', loser: 'b' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.state.phase).toBe('GAME_OVER');
+    expect(res.state.result).toEqual({ winner: 'w', reason: 'DISCONNECT_FORFEIT' });
+    expect(res.events).toContainEqual({
+      type: 'GAME_ENDED',
+      winner: 'w',
+      reason: 'DISCONNECT_FORFEIT',
+    });
   });
 });

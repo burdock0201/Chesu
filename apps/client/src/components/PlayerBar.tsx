@@ -1,5 +1,7 @@
 import type { Color, GameState, PieceType } from '@chesu/engine';
+import type { PlayerAvatar } from '@chesu/protocol';
 import React from 'react';
+import { AvatarSquare } from './AvatarSquare.js';
 import { IconAlert } from './icons.js';
 import { PieceSvg, type PieceSetId } from './PieceSvg.js';
 
@@ -59,6 +61,9 @@ export function getCapturedPiecesSummary(state: GameState) {
 interface PlayerBarProps {
   color: Color;
   label: string;
+  subtitle?: string;
+  avatar?: PlayerAvatar;
+  avatarSize?: number;
   pieceSet: PieceSetId;
   isTurn: boolean;
   inThreat: boolean;
@@ -75,6 +80,9 @@ interface PlayerBarProps {
 export const PlayerBar: React.FC<PlayerBarProps> = ({
   color,
   label,
+  subtitle,
+  avatar,
+  avatarSize = 38,
   pieceSet,
   isTurn,
   inThreat,
@@ -96,8 +104,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
       className={`player-bar${isTurn ? ' is-turn' : ''}${inThreat ? ' is-threat' : ''}`}
     >
       <div className="player-identity">
-        <span className={`color-pip is-${color}`} />
-        <span className="player-name">{label}</span>
+        <AvatarSquare avatar={avatar} size={avatarSize} owner={color} />
+        <div className="player-name-stack">
+          <span className="player-name">{label}</span>
+          {subtitle && <span className="player-sub tnum">{subtitle}</span>}
+        </div>
         {disconnected && (
           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>오프라인</span>
         )}

@@ -113,6 +113,7 @@ export type ClientCommand =
       type: 'PICK_AUGMENT';
       choiceIndex: 0 | 1 | 2;
       targetPieceId: PieceId;
+      secondaryTargetPieceId?: PieceId;
       sacrificePieceId?: PieceId;
     }
   | { type: 'PASS_DRAFT' }
@@ -146,6 +147,7 @@ export type AuthoritativeAction =
       actor: Color;
       choiceIndex: 0 | 1 | 2;
       targetPieceId: PieceId;
+      secondaryTargetPieceId?: PieceId;
       sacrificePieceId?: PieceId;
     }
   | {
@@ -155,13 +157,15 @@ export type AuthoritativeAction =
   | { type: 'RESIGN'; actor: Color }
   | { type: 'OFFER_DRAW'; actor: Color }
   | { type: 'DRAW_AGREED' }
-  | { type: 'TIMEOUT'; loser: Color };
+  | { type: 'TIMEOUT'; loser: Color }
+  | { type: 'DISCONNECT_FORFEIT'; loser: Color };
 
 export type GameEndReason =
   | 'KING_CAPTURED'
   | 'PAWNS_ELIMINATED'
   | 'RESIGNATION'
   | 'TIMEOUT'
+  | 'DISCONNECT_FORFEIT'
   | 'DRAW_AGREED'
   | 'STALEMATE';
 

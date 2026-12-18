@@ -1,16 +1,31 @@
 import {
   countLivingPawns,
   createInitialState,
+  fileOf,
+  getAugment,
+  getAugmentCooldown,
   getDestinationsMap,
   getEligibleAugmentTargets,
   getEligibleDraftAugmentIds,
+  getGameMode,
+  getSpyDisguise,
+  GLOBAL_CHESS960_ID,
+  GLOBAL_FRIENDLY_FIRE_ID,
   GLOBAL_MINI_BISHOP_ID,
   GLOBAL_TRUE_EQUALITY_ID,
+  GLOBAL_UPRISING_ID,
   hasGlobalAugment,
+  isEdgerunnerCharged,
+  PAWN_SUICIDE_ID,
+  QUEEN_PRODUCE_ID,
   reduceGameState,
   replayActions,
   rollDraftOffers,
+  ROOK_GAZE_ID,
+  roundsUntilNextTicket,
+  squareToAlgebraic,
   type AuthoritativeAction,
+  type AugmentTier,
   type Color,
   type DomainEvent,
   type GameState,
@@ -21,23 +36,48 @@ import {
 } from '@chesu/engine';
 import {
   DEFAULT_SERVER_URL,
+  type ChatMessage,
   type ClockSnapshot,
   type PlayerProfile,
   type ServerMessage,
   type TimeControlId,
 } from '@chesu/protocol';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { sfx } from './audio/sfx.js';
 import { AugmentDraftOverlay } from './components/AugmentDraftOverlay.js';
 import { ChessBoard } from './components/ChessBoard.js';
-import { CompanionPanel, getResultCopy } from './components/CompanionPanel.js';
-import { GlobalVoteModal } from './components/GlobalVoteModal.js';
+import { getResultCopy } from './components/CompanionPanel.js';
+import { FirstLaunchProfile } from './components/FirstLaunchProfile.js';
+import {
+  IconCheck,
+  IconFlip,
+  IconNavFirst,
+  IconSettings,
+  IconSoundOff,
+  IconSoundOn,
+} from './components/icons.js';
 import {
   LobbyShell,
   type MatchFoundSignal,
   type OnlineErrorSignal,
 } from './components/LobbyShell.js';
-import { OnlinePopover } from './components/OnlinePopover.js';
+import {
+  MatchEndingOverlay,
+  type EndingOutcome,
+} from './components/MatchEndingOverlay.js';
+import {
+  MatchFrontView,
+  type FrontSpeechBubble,
+  type OpponentMoveSignal,
+} from './components/MatchFrontView.js';
+import { MonolithPiece } from './components/MonolithPiece.js';
 import type { PieceSetId } from './components/PieceSvg.js';
 import { getCapturedPiecesSummary, PlayerBar } from './components/PlayerBar.js';
 import { ShowcaseGallery } from './components/ShowcaseGallery.js';
@@ -46,7 +86,6 @@ import {
   type BoardThemeId,
   type SurfaceMode,
 } from './components/SettingsPopover.js';
-import { TopBar } from './components/TopBar.js';
 import { UpdateModal } from './components/UpdateModal.js';
 import type { MoveSpeed } from './motion/spring.js';
 import {
@@ -58,7 +97,7 @@ import {
   type UpdateState,
 } from './net/updater.js';
 import { ChesuWsClient, type WsConnectionStatus } from './net/wsClient.js';
-import { createHoverStore } from './state/hoverStore.js';
+import { createHoverStore, type HoverStore } from './state/hoverStore.js';
 import {
   applyEloOutcome,
   loadPlayerProfile,
@@ -88,6 +127,133 @@ function readStoredNumber(key: string, fallback: number): number {
   return fallback;
 }
 
+const TIER_LABEL_MAP: Record<AugmentTier, string> = {
+  SILVER: 'SILVER',
+  GOLD: 'GOLD',
+  PRISM: 'PRISM',
+};
+
+interface DeskHoverCardSlotProps {
+  boardState: GameState;
+  hoverStore: HoverStore;
+}
+
+const DeskHoverCardSlot: React.FC<DeskHoverCardSlotProps> = ({ boardState, hoverStore }) => {
+  const hoveredPieceId = useSyncExternalStore(
+    hoverStore.subscribe,
+    hoverStore.getSnapshot,
+    hoverStore.getSnapshot
+  );
+
+  const piece = hoveredPieceId ? boardState.pieces[hoveredPieceId] : undefined;
+  if (!piece || piece.square === null) {
+    return (
+      <div className="hover-empty">
+        <strong>기물 카드 미리보기</strong>
+        <span>체스판의 강화 기물에 마우스를 올리면 상세 카드가 표시됩니다</span>
+      </div>
+    );
+  }
+
+  const augId = piece.augment?.augmentId ?? null;
+  const augDef = augId ? getAugment(augId) : undefined;
+  const isMiniBishop = piece.type === 'P' && hasGlobalAugment(boardState, GLOBAL_MINI_BISHOP_ID);
+  const miniDef = isMiniBishop ? getAugment(GLOBAL_MINI_BISHOP_ID) : undefined;
+  const disguise = getSpyDisguise(piece);
+  const rider = piece.riderPieceId ? boardState.pieces[piece.riderPieceId] : undefined;
+  const gazeLocks = boardState.gazeLocks.filter((l) => l.targetId === piece.id);
+  const gazeMaxTurns =
+    gazeLocks.length > 0 ? Math.max(...gazeLocks.map((l) => l.exposedTurns)) : null;
+  const rookLocksCount =
+    augId === ROOK_GAZE_ID
+      ? boardState.gazeLocks.filter((l) => l.rookId === piece.id).length
+      : 0;
+  const hasPendingSpawn =
+    augId === QUEEN_PRODUCE_ID &&
+    boardState.pendingSpawns.some((s) => s.queenId === piece.id);
+  const suicideFuse = piece.suicideFuse ?? null;
+  const edgerunnerCharged = isEdgerunnerCharged(piece);
+  const cooldownLeft = getAugmentCooldown(piece);
+
+  if (
+    !augDef &&
+    !rider &&
+    !miniDef &&
+    gazeMaxTurns === null &&
+    !(typeof suicideFuse === 'number' && suicideFuse > 0)
+  ) {
+    return (
+      <div className="hover-empty">
+        <strong>
+          {piece.owner === 'w' ? '백' : '흑'} {squareToAlgebraic(piece.square)} 일반 기물
+        </strong>
+        <span>강화된 기물에 마우스를 올리면 상세 카드가 표시됩니다</span>
+      </div>
+    );
+  }
+
+  const tier: AugmentTier = augDef?.tier ?? 'SILVER';
+  const tierClass = `is-tier-${tier.toLowerCase()}`;
+  const stageToneClass = piece.owner === 'w' ? 'is-dark' : 'is-light';
+  const statusNotes: string[] = [];
+  if (disguise) statusNotes.push(`무적 둔갑 중 (${disguise.turnsLeft}턴 남음)`);
+  if (typeof suicideFuse === 'number' && suicideFuse > 0) {
+    statusNotes.push(`폭탄 점화 (${suicideFuse}턴 뒤 폭발)`);
+  }
+  if (edgerunnerCharged) statusNotes.push('충전 완료 (대각선 2연속 이동)');
+  if (cooldownLeft > 0) statusNotes.push(`재사용 대기 ${cooldownLeft}턴`);
+  if (rider) statusNotes.push('아군 기물 탑승 중');
+  if (rookLocksCount > 0) statusNotes.push(`시야 포착 ${rookLocksCount}기`);
+  if (hasPendingSpawn) statusNotes.push('다음 턴 폰 생성 예정');
+  if (gazeMaxTurns !== null) {
+    statusNotes.push(gazeMaxTurns >= 1 ? 'LOOK 위험 (1턴 남음)' : 'LOOK 노출 중 (2턴)');
+  }
+
+  return (
+    <div className="hover-card-preview-wrap">
+      <div className={`spread-face spread-front ${tierClass}`} style={{ position: 'relative', inset: 'auto', flex: 1 }}>
+        <div className={`spread-art-stage ${stageToneClass}`}>
+          <span className={`spread-tier-bar ${tierClass}`} aria-hidden="true" />
+          <span className="spread-corner-piece tnum">{squareToAlgebraic(piece.square)}</span>
+          <span className={`spread-tier-pill ${tierClass} tnum`}>
+            {augDef ? TIER_LABEL_MAP[tier] : 'GLOBAL'}
+          </span>
+          <div className="spread-piece-wrap">
+            <MonolithPiece
+              owner={piece.owner}
+              type={piece.type}
+              augmentId={augId ?? undefined}
+              isMiniBishop={isMiniBishop}
+            />
+            <div className="spread-piece-shadow" />
+          </div>
+        </div>
+        <div className="spread-divider" aria-hidden="true">
+          <span className="spread-notch" />
+        </div>
+        <div className="spread-copy-stage">
+          <div className="spread-name-row">
+            <strong className="spread-card-name">
+              {augDef?.name ?? miniDef?.name ?? 'LOOK 표적'}
+            </strong>
+            {augDef?.symmetricPair ? (
+              <span className="spread-pair-tag tnum">자유 2기</span>
+            ) : augId === PAWN_SUICIDE_ID ? (
+              <span className="spread-pair-tag tnum">1기 한정</span>
+            ) : null}
+          </div>
+          <p className="spread-card-desc">
+            {augDef?.description ?? miniDef?.description ?? '룩의 직선 감시에 포착된 상태입니다.'}
+          </p>
+          {statusNotes.length > 0 && (
+            <span className="inspector-meta tnum">{statusNotes.join(', ')}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const App: React.FC = () => {
   // Persisted craft preferences
   const [surface, setSurface] = useState<SurfaceMode>(() =>
@@ -112,9 +278,9 @@ export const App: React.FC = () => {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [autoFlipLocal, setAutoFlipLocal] = useState(false);
   const [manualFlip, setManualFlip] = useState(false);
-  const [zenMode, setZenMode] = useState(false);
 
-  const [onlineOpen, setOnlineOpen] = useState(false);
+  const [bootRevealed, setBootRevealed] = useState(false);
+  const [bootDone, setBootDone] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [screen, setScreen] = useState<'lobby' | 'game'>('lobby');
   const screenRef = useRef<'lobby' | 'game'>('lobby');
@@ -132,6 +298,20 @@ export const App: React.FC = () => {
   const [isShowcase, setIsShowcase] = useState<boolean>(
     () => typeof window !== 'undefined' && window.location.hash === '#showcase'
   );
+
+  useEffect(() => {
+    const t1 = window.setTimeout(() => {
+      setBootRevealed(true);
+      sfx.playBootHum();
+    }, 80);
+    const t2 = window.setTimeout(() => {
+      setBootDone(true);
+    }, 820);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, []);
 
   useEffect(() => {
     const onHash = () => setIsShowcase(window.location.hash === '#showcase');
@@ -295,17 +475,71 @@ export const App: React.FC = () => {
   const ratedMatchRef = useRef<string | null>(null);
   const [selectedTc, setSelectedTc] = useState<TimeControlId>('5+3');
   const [roomCode, setRoomCode] = useState<string | null>(null);
+  const roomCodeRef = useRef<string | null>(null);
+  roomCodeRef.current = roomCode;
   const [onlineSeat, setOnlineSeat] = useState<Color | null>(null);
   const onlineSeatRef = useRef<Color | null>(null);
   onlineSeatRef.current = onlineSeat;
-  const [joinCodeInput, setJoinCodeInput] = useState('');
   const [isQueued, setIsQueued] = useState(false);
   const isQueuedRef = useRef(false);
   isQueuedRef.current = isQueued;
   const [opponentConnected, setOpponentConnected] = useState(false);
+  const [opponentGraceEndsAtMs, setOpponentGraceEndsAtMs] = useState<number | null>(null);
+  const [graceNowMs, setGraceNowMs] = useState<number>(() => Date.now());
+  const [voteDeadlineAtMs, setVoteDeadlineAtMs] = useState<number | null>(null);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [notebookTab, setNotebookTab] = useState<'moves' | 'chat'>('moves');
+  const notebookTabRef = useRef<'moves' | 'chat'>('moves');
+  notebookTabRef.current = notebookTab;
+  const [unreadChat, setUnreadChat] = useState(false);
+  const [deskChatInput, setDeskChatInput] = useState('');
+  const [frontSpeechMessage, setFrontSpeechMessage] = useState<FrontSpeechBubble | null>(null);
+  const speechTimerRef = useRef<number | null>(null);
+
+  const [cameraView, setCameraView] = useState<'front' | 'desk'>('front');
+  const [deskEntering, setDeskEntering] = useState(false);
+  const prevCameraViewRef = useRef<'front' | 'desk'>('front');
+  const cameraViewRef = useRef<'front' | 'desk'>('front');
+  cameraViewRef.current = cameraView;
+
+  useEffect(() => {
+    const prev = prevCameraViewRef.current;
+    prevCameraViewRef.current = cameraView;
+    if (prev === 'front' && cameraView === 'desk') {
+      setDeskEntering(true);
+      let r2 = 0;
+      const r1 = requestAnimationFrame(() => {
+        r2 = requestAnimationFrame(() => setDeskEntering(false));
+      });
+      return () => {
+        cancelAnimationFrame(r1);
+        cancelAnimationFrame(r2);
+      };
+    }
+    setDeskEntering(false);
+    return undefined;
+  }, [cameraView]);
+  const [wakeNonce, setWakeNonce] = useState(0);
+  const [opponentLastMove, setOpponentLastMove] = useState<OpponentMoveSignal | null>(null);
+  const oppMoveSeqRef = useRef(0);
+  const [deskShakeTransform, setDeskShakeTransform] = useState<string | null>(null);
+  const [endingRatingDelta, setEndingRatingDelta] = useState<{ from: number; to: number } | null>(
+    null
+  );
+  const [leaveFading, setLeaveFading] = useState(false);
+  const [resignArmed, setResignArmed] = useState(false);
+  const [newGameArmed, setNewGameArmed] = useState(false);
+
+  const deckAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const chatLogRef = useRef<HTMLDivElement | null>(null);
+  const moveListRef = useRef<HTMLDivElement | null>(null);
+
   const [onlineState, setOnlineState] = useState<GameState>(() =>
     createInitialState('classic-king-capture')
   );
+  const onlineVersionRef = useRef(0);
+  onlineVersionRef.current = onlineState.version;
   const onlineInitialMetaRef = useRef<{ globalId?: string; rngSeed: string }>({
     globalId: undefined,
     rngSeed: '',
@@ -326,6 +560,7 @@ export const App: React.FC = () => {
   const [rematchStatusText, setRematchStatusText] = useState<string | null>(null);
 
   const [selectedChoiceIndex, setSelectedChoiceIndex] = useState<0 | 1 | 2 | null>(null);
+  const [pickedTargetIds, setPickedTargetIds] = useState<PieceId[]>([]);
   const hoverStoreRef = useRef<ReturnType<typeof createHoverStore> | null>(null);
   if (!hoverStoreRef.current) {
     hoverStoreRef.current = createHoverStore();
@@ -337,8 +572,6 @@ export const App: React.FC = () => {
 
   // History scrubbing index (null = live)
   const [historyIndex, setHistoryIndex] = useState<number | null>(null);
-
-  // Delayed non-obscuring result banner so King Capture resolves visibly first
   const [showResultBanner, setShowResultBanner] = useState(false);
 
   // Smooth local clock interpolation for active online games
@@ -373,9 +606,26 @@ export const App: React.FC = () => {
   }, [isOnlineMatch, clocks, clockSyncAtMs]);
 
   useEffect(() => {
-    savePlayerProfile(profile);
-    wsClientRef.current?.setProfile({ name: profile.id, rating: profile.rating });
+    if (profile.profileCreated) {
+      savePlayerProfile(profile);
+    }
+    wsClientRef.current?.setProfile({
+      name: profile.id,
+      rating: profile.rating,
+      avatar: profile.avatar,
+    });
   }, [profile]);
+
+  useEffect(() => {
+    wsClientRef.current?.setAutoReconnect(isOnlineMatch);
+  }, [isOnlineMatch]);
+
+  useEffect(() => {
+    if (!opponentGraceEndsAtMs || opponentConnected) return;
+    setGraceNowMs(Date.now());
+    const id = window.setInterval(() => setGraceNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [opponentGraceEndsAtMs, opponentConnected]);
 
   const runCrtBoardTransition = useCallback((afterBlackout: () => void) => {
     transitionTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -409,8 +659,23 @@ export const App: React.FC = () => {
   // Initialize WS client once
   useEffect(() => {
     const client = new ChesuWsClient();
-    client.setProfile({ name: profileRef.current.id, rating: profileRef.current.rating });
+    client.setProfile({
+      name: profileRef.current.id,
+      rating: profileRef.current.rating,
+      avatar: profileRef.current.avatar,
+    });
     wsClientRef.current = client;
+
+    client.onReconnected = () => {
+      if (roomCodeRef.current) {
+        client.send({
+          type: 'RECONNECT_ROOM',
+          roomCode: roomCodeRef.current,
+          sessionId: client.sessionId,
+          lastVersion: onlineVersionRef.current,
+        });
+      }
+    };
 
     client.onStatusChange = (status, detail) => {
       setWsStatus(status);
@@ -513,10 +778,21 @@ export const App: React.FC = () => {
           setOpponentConnected(
             msg.seat === 'w' ? msg.players.bConnected : msg.players.wConnected
           );
+          setOpponentGraceEndsAtMs(null);
+          setVoteDeadlineAtMs(
+            msg.voteDeadlineAtMs ??
+              (msg.initialState.phase === 'GLOBAL_VOTE' ? Date.now() + 20_000 : null)
+          );
+          setChatMessages([]);
+          setUnreadChat(false);
+          setFrontSpeechMessage(null);
+          setPickedTargetIds([]);
+          setEndingRatingDelta(null);
+          setCameraView('front');
+          setWakeNonce((n) => n + 1);
           setRematchStatusText(null);
           setHistoryIndex(null);
           setWsDetail(null);
-          setOnlineOpen(false);
           setManualFlip(false);
           if (screenRef.current === 'lobby') {
             setMatchFoundSignal({
@@ -538,7 +814,9 @@ export const App: React.FC = () => {
           setClockSyncAtMs(performance.now());
           setHistoryIndex(null);
           break;
-        case 'STATE_HYDRATE':
+        case 'STATE_HYDRATE': {
+          const rawOpp = msg.seat === 'w' ? msg.players.bProfile : msg.players.wProfile;
+          if (rawOpp) setOpponentProfile(rawOpp);
           setRoomCode(msg.roomCode);
           setOnlineSeat(msg.seat);
           onlineInitialMetaRef.current = {
@@ -563,15 +841,41 @@ export const App: React.FC = () => {
           setOpponentConnected(
             msg.seat === 'w' ? msg.players.bConnected : msg.players.wConnected
           );
+          setOpponentGraceEndsAtMs(msg.opponentGraceEndsAtMs ?? null);
+          setVoteDeadlineAtMs(msg.voteDeadlineAtMs ?? null);
+          setChatMessages(msg.chatHistory ?? []);
           setHistoryIndex(null);
           break;
+        }
         case 'CLOCK_TICK':
           setClocks(msg.clocks);
           setClockSyncAtMs(performance.now());
           break;
         case 'OPPONENT_STATUS':
           setOpponentConnected(msg.connected);
+          setOpponentGraceEndsAtMs(msg.connected ? null : (msg.graceEndsAtMs ?? null));
           break;
+        case 'CHAT_MESSAGE': {
+          const incoming = msg.message;
+          setChatMessages((prev) => [...prev.slice(-79), incoming]);
+          if (incoming.seat !== onlineSeatRef.current) {
+            if (notebookTabRef.current !== 'chat') {
+              setUnreadChat(true);
+            }
+            if (speechTimerRef.current !== null) {
+              window.clearTimeout(speechTimerRef.current);
+            }
+            setFrontSpeechMessage({
+              id: incoming.id,
+              text: incoming.text,
+              senderName: incoming.author,
+            });
+            speechTimerRef.current = window.setTimeout(() => {
+              setFrontSpeechMessage(null);
+            }, 4200);
+          }
+          break;
+        }
         case 'REMATCH_STATUS':
           if (msg.requestedBy !== onlineSeatRef.current) {
             setRematchStatusText('상대가 재대국을 요청함');
@@ -608,7 +912,29 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setSelectedChoiceIndex(null);
+    setPickedTargetIds([]);
   }, [activeLiveState.version, activeLiveState.phase]);
+
+  useEffect(() => {
+    setPickedTargetIds([]);
+  }, [selectedChoiceIndex]);
+
+  useEffect(() => {
+    if (!resignArmed) return;
+    const t = window.setTimeout(() => setResignArmed(false), 3500);
+    return () => window.clearTimeout(t);
+  }, [resignArmed]);
+
+  useEffect(() => {
+    if (!newGameArmed) return;
+    const t = window.setTimeout(() => setNewGameArmed(false), 3500);
+    return () => window.clearTimeout(t);
+  }, [newGameArmed]);
+
+  useEffect(() => {
+    setResignArmed(false);
+    setNewGameArmed(false);
+  }, [activeLiveState.phase, activeLiveState.version]);
 
   // Delay result banner subtly after King Capture so capture fade resolves clearly
   useEffect(() => {
@@ -659,34 +985,56 @@ export const App: React.FC = () => {
     const winner = onlineState.result.winner;
     const outcome: 'win' | 'loss' | 'draw' =
       winner === null ? 'draw' : winner === onlineSeat ? 'win' : 'loss';
-    setProfile((prev) => applyEloOutcome(prev, opponentProfile?.rating ?? 1200, outcome));
+    setProfile((prev) => {
+      const next = applyEloOutcome(prev, opponentProfile?.rating ?? 1200, outcome);
+      setEndingRatingDelta({ from: prev.rating, to: next.rating });
+      return next;
+    });
   }, [isOnlineMatch, roomCode, onlineSeat, onlineState.phase, onlineState.result, onlineState.rngSeed, opponentProfile?.rating]);
 
-  // Global desktop shortcuts (ignore while typing in inputs or while in lobby)
+  // Global desktop shortcuts (ignore while typing in inputs/contenteditable or while in lobby)
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (screenRef.current === 'lobby') return;
+      const tgt = ev.target;
       if (
-        ev.target instanceof HTMLInputElement ||
-        ev.target instanceof HTMLTextAreaElement
+        tgt instanceof HTMLInputElement ||
+        tgt instanceof HTMLTextAreaElement ||
+        (tgt instanceof HTMLElement && tgt.isContentEditable)
       ) {
         return;
       }
 
       if (ev.key === 'Escape') {
-        setOnlineOpen(false);
         setSettingsOpen(false);
+        return;
+      }
+
+      if (
+        (ev.key === 'w' || ev.key === 'W') &&
+        activeLiveState.phase !== 'GLOBAL_VOTE' &&
+        activeLiveState.phase !== 'GAME_OVER' &&
+        activeLiveState.phase !== 'TICKET_CHOICE'
+      ) {
+        ev.preventDefault();
+        setCameraView('front');
+        return;
+      }
+
+      if (
+        (ev.key === 's' || ev.key === 'S') &&
+        cameraViewRef.current === 'front' &&
+        activeLiveState.phase !== 'GLOBAL_VOTE' &&
+        activeLiveState.phase !== 'GAME_OVER'
+      ) {
+        ev.preventDefault();
+        setCameraView('desk');
         return;
       }
 
       if (ev.key === 'f' || ev.key === 'F') {
         ev.preventDefault();
         setManualFlip((v) => !v);
-        return;
-      }
-      if (ev.key === 'z' || ev.key === 'Z') {
-        ev.preventDefault();
-        setZenMode((v) => !v);
         return;
       }
       if (ev.key === 'm' || ev.key === 'M') {
@@ -836,6 +1184,31 @@ export const App: React.FC = () => {
   const handleSelectAugmentTarget = useCallback(
     (targetPieceId: PieceId) => {
       if (selectedChoiceIndex === null) return;
+      const pickedOffer = activeLiveState.pendingDraft?.offers[selectedChoiceIndex];
+      const def = pickedOffer ? getAugment(pickedOffer.augmentId) : undefined;
+      const eligibleCount =
+        pickedOffer && activeLiveState.pendingDraft
+          ? getEligibleAugmentTargets(
+              activeLiveState,
+              activeLiveState.pendingDraft.player,
+              pickedOffer.augmentId
+            ).length
+          : 0;
+
+      if (pickedTargetIds.includes(targetPieceId)) {
+        sfx.playCardDeal(0);
+        setPickedTargetIds((prev) => prev.filter((id) => id !== targetPieceId));
+        return;
+      }
+
+      if (def?.symmetricPair && eligibleCount >= 2 && pickedTargetIds.length === 0) {
+        sfx.playCardSelect();
+        setPickedTargetIds([targetPieceId]);
+        return;
+      }
+
+      const primaryId = pickedTargetIds[0] ?? targetPieceId;
+      const secondaryId = pickedTargetIds[0] ? targetPieceId : undefined;
 
       if (!isOnlineMatch) {
         if (!localState.pendingDraft) return;
@@ -843,7 +1216,8 @@ export const App: React.FC = () => {
           type: 'APPLY_AUGMENT',
           actor: localState.pendingDraft.player,
           choiceIndex: selectedChoiceIndex,
-          targetPieceId,
+          targetPieceId: primaryId,
+          secondaryTargetPieceId: secondaryId,
         };
         const res = reduceGameState(localState, action);
         if (res.ok) {
@@ -851,6 +1225,7 @@ export const App: React.FC = () => {
           setLocalActions((prev) => [...prev, action]);
           setLocalEvents(res.events);
           setSelectedChoiceIndex(null);
+          setPickedTargetIds([]);
           setHistoryIndex(null);
         }
         return;
@@ -864,11 +1239,20 @@ export const App: React.FC = () => {
         command: {
           type: 'PICK_AUGMENT',
           choiceIndex: selectedChoiceIndex,
-          targetPieceId,
+          targetPieceId: primaryId,
+          secondaryTargetPieceId: secondaryId,
         },
       });
+      setPickedTargetIds([]);
     },
-    [isOnlineMatch, localState, roomCode, selectedChoiceIndex]
+    [
+      activeLiveState,
+      isOnlineMatch,
+      localState,
+      pickedTargetIds,
+      roomCode,
+      selectedChoiceIndex,
+    ]
   );
 
   const handlePassDraft = useCallback(() => {
@@ -884,6 +1268,7 @@ export const App: React.FC = () => {
         setLocalActions((prev) => [...prev, action]);
         setLocalEvents(res.events);
         setSelectedChoiceIndex(null);
+        setPickedTargetIds([]);
       }
       return;
     }
@@ -897,6 +1282,59 @@ export const App: React.FC = () => {
     });
   }, [isOnlineMatch, localState, roomCode]);
 
+  const handleVoteTimeout = useCallback(() => {
+    if (!isOnlineMatch) {
+      let curState = localState;
+      const addedActions: AuthoritativeAction[] = [];
+      let lastEvents: DomainEvent[] = [];
+      let changed = false;
+
+      for (const seat of ['w', 'b'] as const) {
+        if (
+          curState.phase === 'GLOBAL_VOTE' &&
+          curState.globalVote &&
+          curState.globalVote.votes[seat] === null
+        ) {
+          const action: AuthoritativeAction = {
+            type: 'VOTE_GLOBAL_AUGMENT',
+            actor: seat,
+            agree: false,
+          };
+          const res = reduceGameState(curState, action);
+          if (res.ok) {
+            curState = res.state;
+            addedActions.push(action);
+            lastEvents = res.events;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        setLocalState(curState);
+        setLocalActions((prev) => [...prev, ...addedActions]);
+        setLocalEvents(lastEvents);
+        setHistoryIndex(null);
+      }
+      return;
+    }
+
+    if (
+      roomCode &&
+      wsClientRef.current &&
+      onlineSeat &&
+      onlineState.phase === 'GLOBAL_VOTE' &&
+      onlineState.globalVote &&
+      onlineState.globalVote.votes[onlineSeat] === null
+    ) {
+      wsClientRef.current.send({
+        type: 'SEND_COMMAND',
+        roomCode,
+        ackId: wsClientRef.current.nextAckId(),
+        command: { type: 'VOTE_GLOBAL_AUGMENT', agree: false, actor: onlineSeat },
+      });
+    }
+  }, [isOnlineMatch, localState, onlineSeat, onlineState.globalVote, onlineState.phase, roomCode]);
+
   const handleNewLocalGame = useCallback(() => {
     const nextInit = createInitialState(localState.modeId);
     localInitialMetaRef.current = {
@@ -909,6 +1347,14 @@ export const App: React.FC = () => {
     setHistoryIndex(null);
     setShowResultBanner(false);
     setSelectedChoiceIndex(null);
+    setPickedTargetIds([]);
+    setChatMessages([]);
+    setUnreadChat(false);
+    setFrontSpeechMessage(null);
+    setEndingRatingDelta(null);
+    setCameraView('front');
+    setWakeNonce((n) => n + 1);
+    setVoteDeadlineAtMs(nextInit.phase === 'GLOBAL_VOTE' ? Date.now() + 20_000 : null);
   }, [localState.modeId]);
 
   const dispatchLobbyOnlineOp = useCallback(
@@ -919,7 +1365,11 @@ export const App: React.FC = () => {
     }) => {
       const client = wsClientRef.current;
       if (!client) return;
-      client.setProfile({ name: profileRef.current.id, rating: profileRef.current.rating });
+      client.setProfile({
+        name: profileRef.current.id,
+        rating: profileRef.current.rating,
+        avatar: profileRef.current.avatar,
+      });
       if (wsStatusRef.current === 'connected') {
         if (op.type === 'QUICK_MATCH' && op.modeId) {
           client.send({
@@ -955,16 +1405,66 @@ export const App: React.FC = () => {
     setOnlineSeat(null);
     setOpponentProfile(null);
     setOpponentConnected(false);
+    setOpponentGraceEndsAtMs(null);
     setIsQueued(false);
     setOnlineState(createInitialState('classic-king-capture'));
     setOnlineActions([]);
     setOnlineEvents([]);
+    setChatMessages([]);
+    setUnreadChat(false);
+    setFrontSpeechMessage(null);
+    setEndingRatingDelta(null);
     setRematchStatusText(null);
     setMatchFoundSignal(null);
-    setOnlineOpen(false);
     setSettingsOpen(false);
     setScreen('lobby');
   }, [roomCode]);
+
+  const handleLeaveWithFade = useCallback(() => {
+    setLeaveFading(true);
+    sfx.playLampSwitch(false);
+    window.setTimeout(() => {
+      handleReturnToLobby();
+      setLeaveFading(false);
+    }, 460);
+  }, [handleReturnToLobby]);
+
+  const handleSendChat = useCallback(
+    (rawText: string) => {
+      const trimmed = rawText.trim().slice(0, 160);
+      if (!trimmed) return;
+      if (isOnlineMatch && roomCode && wsClientRef.current) {
+        wsClientRef.current.send({
+          type: 'CHAT_SEND',
+          roomCode,
+          text: trimmed,
+        });
+        return;
+      }
+      const actor: Color = activeLiveState.turn;
+      const author = actor === 'w' ? profileRef.current.id : '상대';
+      const msg: ChatMessage = {
+        id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        author,
+        seat: actor,
+        text: trimmed,
+        timestampMs: Date.now(),
+      };
+      setChatMessages((prev) => [...prev.slice(-79), msg]);
+      if (speechTimerRef.current !== null) {
+        window.clearTimeout(speechTimerRef.current);
+      }
+      setFrontSpeechMessage({
+        id: msg.id,
+        text: msg.text,
+        senderName: msg.author,
+      });
+      speechTimerRef.current = window.setTimeout(() => {
+        setFrontSpeechMessage(null);
+      }, 4200);
+    },
+    [activeLiveState.turn, isOnlineMatch, roomCode]
+  );
 
   const handleResign = useCallback(() => {
     if (!isOnlineMatch) {
@@ -1034,12 +1534,6 @@ export const App: React.FC = () => {
     () => getCapturedPiecesSummary(displayedState),
     [displayedState]
   );
-
-  const labelForColor = (c: Color) => {
-    if (!isOnlineMatch) return c === 'w' ? '백' : '흑';
-    if (c === onlineSeat) return `${profile.id} (${profile.rating})`;
-    return `${opponentProfile?.name ?? '상대'} (${opponentProfile?.rating ?? 1200})`;
-  };
 
   const activePendingDraft =
     !isScrubbing && activeLiveState.phase === 'TICKET_CHOICE'
@@ -1113,22 +1607,127 @@ export const App: React.FC = () => {
             : '상대가 리더십 강제 이동을 선택하는 중...'
           : null;
   const isTrueEquality = hasGlobalAugment(displayedState, GLOBAL_TRUE_EQUALITY_ID);
-  const zenIncomingDrawOffer =
-    zenMode &&
-    !isScrubbing &&
-    activeLiveState.phase === 'MAIN_TURN' &&
-    activeLiveState.drawOfferFrom !== null &&
-    (!isOnlineMatch || activeLiveState.drawOfferFrom !== onlineSeat);
-  const zenResult =
-    zenMode && activeLiveState.phase === 'GAME_OVER' && showResultBanner
-      ? getResultCopy(activeLiveState.result)
-      : null;
   const handleHoverPiece = useCallback(
     (pid: PieceId | null) => {
       hoverStore.set(pid);
     },
     [hoverStore]
   );
+
+  // Track opponent moves while looking at Front View to trigger left/right arm reach
+  const lastTrackedPlyRef = useRef<number>(0);
+  useEffect(() => {
+    const ply = activeLiveState.history.length;
+    if (ply <= lastTrackedPlyRef.current) {
+      lastTrackedPlyRef.current = ply;
+      return;
+    }
+    lastTrackedPlyRef.current = ply;
+    if (screenRef.current !== 'game' || cameraViewRef.current !== 'front') return;
+    const rec = activeLiveState.history[ply - 1];
+    if (!rec || rec.entryKind !== 'MOVE') return;
+    const opponentColor: Color = isOnlineMatch
+      ? onlineSeat === 'w'
+        ? 'b'
+        : 'w'
+      : topColor;
+    if (rec.actor !== opponentColor) return;
+    const f = fileOf(rec.to);
+    const col = flipped ? 7 - f : f;
+    const side: 'left' | 'right' = col < 4 ? 'left' : 'right';
+    const piece = activeLiveState.pieces[rec.pieceId];
+    setOpponentLastMove({
+      seq: ++oppMoveSeqRef.current,
+      side,
+      pieceType: piece?.type ?? 'P',
+    });
+  }, [activeLiveState.history, activeLiveState.pieces, flipped, isOnlineMatch, onlineSeat, topColor]);
+
+  // Auto-scroll chat log when messages arrive on chat tab
+  useEffect(() => {
+    if (notebookTab === 'chat' && chatLogRef.current) {
+      chatLogRef.current.scrollTop = chatLogRef.current.scrollHeight;
+    }
+  }, [chatMessages.length, notebookTab]);
+
+  // Move pairs for left Stitched Notebook
+  const movePairs = useMemo(() => {
+    type RowEntry = { ply: number; san: string; isAugment: boolean };
+    const pairs: {
+      roundNum: number;
+      white?: RowEntry;
+      black?: RowEntry;
+    }[] = [];
+    for (const h of activeLiveState.history) {
+      const entry: RowEntry = {
+        ply: h.ply,
+        san: h.san,
+        isAugment: h.entryKind === 'AUGMENT',
+      };
+      const last = pairs[pairs.length - 1];
+      if (h.actor === 'w') {
+        pairs.push({ roundNum: h.round, white: entry });
+      } else if (last && last.roundNum === h.round && !last.black) {
+        last.black = entry;
+      } else {
+        pairs.push({ roundNum: h.round, black: entry });
+      }
+    }
+    return pairs;
+  }, [activeLiveState.history]);
+
+  const activeGameMode = useMemo(
+    () => getGameMode(activeLiveState.modeId),
+    [activeLiveState.modeId]
+  );
+  const showDeckEconomy = activeGameMode.augmentPool.length > 0;
+  const nextTicketRounds = roundsUntilNextTicket(activeLiveState);
+  const activeGlobalDef = useMemo(() => {
+    const id = displayedState.usedGlobalAugments[0];
+    return id ? getAugment(id) : undefined;
+  }, [displayedState.usedGlobalAugments]);
+
+  const totalPlies = activeLiveState.history.length;
+  const activePly = historyIndex ?? totalPlies;
+  const incomingDrawOffer =
+    !isScrubbing &&
+    activeLiveState.phase === 'MAIN_TURN' &&
+    activeLiveState.drawOfferFrom !== null &&
+    (!isOnlineMatch || activeLiveState.drawOfferFrom !== onlineSeat);
+
+  const graceRemainingSec =
+    opponentGraceEndsAtMs && !opponentConnected
+      ? Math.max(0, Math.ceil((opponentGraceEndsAtMs - graceNowMs) / 1000))
+      : null;
+
+  const endingMeta = useMemo(() => {
+    if (isScrubbing || activeLiveState.phase !== 'GAME_OVER' || !activeLiveState.result || !showResultBanner) {
+      return null;
+    }
+    const result = activeLiveState.result;
+    const viewerSide: Color = isOnlineMatch && onlineSeat ? onlineSeat : bottomColor;
+    const outcome: EndingOutcome =
+      result.winner === null
+        ? 'draw'
+        : result.winner === viewerSide
+          ? 'victory'
+          : 'defeat';
+    const headline = outcome === 'victory' ? '승리' : outcome === 'defeat' ? '패배' : '무승부';
+    const copy = getResultCopy(result);
+    return {
+      outcome,
+      headline,
+      reasonLabel: copy?.reason ?? '',
+    };
+  }, [
+    isScrubbing,
+    activeLiveState.phase,
+    activeLiveState.result,
+    showResultBanner,
+    isOnlineMatch,
+    onlineSeat,
+    bottomColor,
+  ]);
 
   if (isShowcase) {
     return (
@@ -1143,10 +1742,34 @@ export const App: React.FC = () => {
 
   return (
     <>
-      {screen === 'lobby' ? (
+      {!bootDone && (
+        <div
+          id="bootVeil"
+          className={bootRevealed ? 'is-revealed' : undefined}
+          aria-hidden="true"
+        />
+      )}
+
+      {!profile.profileCreated ? (
+        <FirstLaunchProfile
+          initialProfile={profile}
+          onComplete={(completed) => {
+            savePlayerProfile(completed);
+            setProfile(completed);
+            wsClientRef.current?.setProfile({
+              name: completed.id,
+              rating: completed.rating,
+              avatar: completed.avatar,
+            });
+          }}
+        />
+      ) : screen === 'lobby' ? (
         <LobbyShell
           profile={profile}
           onChangeProfileId={(nextId) => setProfile((prev) => ({ ...prev, id: nextId }))}
+          onChangeProfileAvatar={(nextAvatar) =>
+            setProfile((prev) => ({ ...prev, avatar: nextAvatar }))
+          }
           surface={surface}
           boardTheme={boardTheme}
           pieceSet={pieceSet}
@@ -1200,6 +1823,16 @@ export const App: React.FC = () => {
             setHistoryIndex(null);
             setShowResultBanner(false);
             setSelectedChoiceIndex(null);
+            setPickedTargetIds([]);
+            setChatMessages([]);
+            setUnreadChat(false);
+            setFrontSpeechMessage(null);
+            setEndingRatingDelta(null);
+            setCameraView('front');
+            setWakeNonce((n) => n + 1);
+            setVoteDeadlineAtMs(
+              nextInit.phase === 'GLOBAL_VOTE' ? Date.now() + 20_000 : null
+            );
             setRoomCode(null);
             setOnlineSeat(null);
             setOpponentProfile(null);
@@ -1224,338 +1857,649 @@ export const App: React.FC = () => {
           onCompleteMatchReveal={() => runCrtBoardTransition(() => setScreen('game'))}
         />
       ) : (
-        <div className={`chesu-app${crtTransition === 'opening' ? ' is-poweron' : ''}`}>
-          <TopBar
-            isOnlineMatch={isOnlineMatch}
-            roomCode={roomCode}
-            wsStatus={wsStatus}
+        <div
+          className={`match-unified-stage${crtTransition === 'opening' ? ' is-poweron' : ''}`}
+        >
+          <MatchFrontView
+            active={cameraView === 'front'}
+            state={activeLiveState}
             flipped={flipped}
-            soundEnabled={soundEnabled}
-            zenMode={zenMode}
-            onlineOpen={onlineOpen}
-            settingsOpen={settingsOpen}
-            onReturnToLobby={handleReturnToLobby}
-            onToggleOnline={() => {
-              setSettingsOpen(false);
-              setOnlineOpen((prev) => {
-                const next = !prev;
-                if (next && wsStatus === 'disconnected') {
-                  wsClientRef.current?.connect(wsUrl);
-                }
-                return next;
-              });
-            }}
-            onFlipBoard={() => setManualFlip((v) => !v)}
-            onToggleSound={() => setSoundEnabled((v) => !v)}
-            onToggleZen={() => setZenMode((v) => !v)}
-            onToggleSettings={() => {
-              setOnlineOpen(false);
-              setSettingsOpen((v) => !v);
-            }}
+            isOnline={isOnlineMatch}
+            localSeat={onlineSeat}
+            opponentConnected={opponentConnected}
+            opponentProfile={opponentProfile}
+            voteDeadlineAtMs={voteDeadlineAtMs}
+            wakeNonce={wakeNonce}
+            opponentLastMove={opponentLastMove}
+            frontSpeechMessage={frontSpeechMessage}
+            onVote={handleVoteGlobal}
+            onVoteTimeout={handleVoteTimeout}
+            onVoteResolvedLookDown={() => setCameraView('desk')}
+            onLookDown={() => setCameraView('desk')}
+            onSendChat={handleSendChat}
           />
 
-      <main className={`chesu-stage${zenMode ? ' is-zen' : ''}`}>
-        <div className="stage-cluster">
-          <div className="board-column">
-            <PlayerBar
-              color={topColor}
-              label={labelForColor(topColor)}
-              pieceSet={pieceSet}
-              isTurn={
-                displayedState.phase === 'MAIN_TURN' &&
-                displayedState.turn === topColor
-              }
-              inThreat={displayedState.advisoryInCheck[topColor]}
-              disconnected={
-                isOnlineMatch && topColor !== onlineSeat && !opponentConnected
-              }
-              clockMs={
-                isOnlineMatch
-                  ? topColor === 'w'
-                    ? displayClocks.wMs
-                    : displayClocks.bMs
-                  : null
-              }
-              clockActive={isOnlineMatch && displayClocks.active === topColor}
-              freeTickets={displayedState.freeTickets[topColor]}
-              regularTickets={displayedState.tickets[topColor]}
-              pawnCount={isTrueEquality ? countLivingPawns(displayedState, topColor) : undefined}
-              capturedCounts={
-                topColor === 'w'
-                  ? capturedSummary.capturedByWhite
-                  : capturedSummary.capturedByBlack
-              }
-              materialLead={
-                topColor === 'w'
-                  ? Math.max(0, capturedSummary.whiteAdvantage)
-                  : Math.max(0, -capturedSummary.whiteAdvantage)
-              }
-            />
+          <div
+            className={`desk-scene${cameraView === 'desk' ? ' active-view' : ''}`}
+            style={deskShakeTransform ? { transform: deskShakeTransform } : undefined}
+          >
+            <div className="desk-lamp-pool" aria-hidden="true" />
 
-            <div className="board-stage-box">
-              {activePendingDraft && (
-                <AugmentDraftOverlay
-                  state={activeLiveState}
-                  pendingDraft={activePendingDraft}
-                  canControl={canControlDraft}
-                  selectedChoiceIndex={selectedChoiceIndex}
-                  eligibleTargetIds={eligibleTargetIds}
-                  isMiniBishopActive={hasGlobalAugment(
-                    activeLiveState,
-                    GLOBAL_MINI_BISHOP_ID
-                  )}
-                  onSelectChoice={setSelectedChoiceIndex}
-                  onSelectTarget={handleSelectAugmentTarget}
-                  onClearChoice={() => setSelectedChoiceIndex(null)}
-                  onPassDraft={handlePassDraft}
-                />
-              )}
-
-              {!activePendingDraft && activeChainCopy && (
-                <div className="draft-floating-banner is-targeting">
-                  <div className="draft-banner-left">
-                    <span className="draft-selected-pill">연속 행동</span>
-                    <span className="draft-banner-text">{activeChainCopy}</span>
-                  </div>
-                </div>
-              )}
-
-              {toastMsg && (
-                <div className="stage-toast" role="alert">
-                  {toastMsg}
-                </div>
-              )}
-
-              <ChessBoard
-                state={displayedState}
-                lastEvents={activeEvents}
-                flipped={flipped}
-                interactive={isBoardInteractive}
-                allowedColor={allowedColor}
-                viewerColor={isOnlineMatch ? onlineSeat : null}
-                legalDestinations={legalDestinations}
-                pieceSet={pieceSet}
-                moveSpeed={moveSpeed}
-                disableAnimation={isScrubbing}
-                targetingAugmentId={targetingAugmentId}
-                eligibleTargetIds={eligibleTargetIds}
-                onSelectAugmentTarget={handleSelectAugmentTarget}
-                onHoverPiece={handleHoverPiece}
-                onMove={handleMove}
-              />
-
-              {!isScrubbing &&
-                activeLiveState.phase === 'GLOBAL_VOTE' &&
-                activeLiveState.globalVote && (
-                  <GlobalVoteModal
-                    globalVote={activeLiveState.globalVote}
-                    isOnline={isOnlineMatch}
-                    localSeat={onlineSeat}
-                    onVote={handleVoteGlobal}
+            {activeLiveState.phase !== 'GLOBAL_VOTE' && !endingMeta && (
+              <button
+                type="button"
+                id="btnLookUp"
+                className="look-chevron-btn top"
+                aria-label="상대 보기"
+                title="상대 올려다보기 (W)"
+                onClick={() => setCameraView('front')}
+              >
+                <svg viewBox="0 0 20 12" width="20" height="12" aria-hidden="true">
+                  <path
+                    d="M2 10L10 2L18 10"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
-                )}
-            </div>
+                </svg>
+              </button>
+            )}
 
-            <PlayerBar
-              color={bottomColor}
-              label={labelForColor(bottomColor)}
-              pieceSet={pieceSet}
-              isTurn={
-                displayedState.phase === 'MAIN_TURN' &&
-                displayedState.turn === bottomColor
-              }
-              inThreat={displayedState.advisoryInCheck[bottomColor]}
-              disconnected={
-                isOnlineMatch && bottomColor !== onlineSeat && !opponentConnected
-              }
-              clockMs={
-                isOnlineMatch
-                  ? bottomColor === 'w'
-                    ? displayClocks.wMs
-                    : displayClocks.bMs
-                  : null
-              }
-              clockActive={isOnlineMatch && displayClocks.active === bottomColor}
-              freeTickets={displayedState.freeTickets[bottomColor]}
-              regularTickets={displayedState.tickets[bottomColor]}
-              pawnCount={isTrueEquality ? countLivingPawns(displayedState, bottomColor) : undefined}
-              capturedCounts={
-                bottomColor === 'w'
-                  ? capturedSummary.capturedByWhite
-                  : capturedSummary.capturedByBlack
-              }
-              materialLead={
-                bottomColor === 'w'
-                  ? Math.max(0, capturedSummary.whiteAdvantage)
-                  : Math.max(0, -capturedSummary.whiteAdvantage)
-              }
-            />
-
-            {zenIncomingDrawOffer && (
-              <div className="zen-result-bar">
-                <div className="result-headline">
-                  <strong style={{ fontSize: '13px' }}>무승부 제안</strong>
-                  <span className="result-reason">상대가 무승부를 요청했습니다</span>
-                </div>
+            <div className="desk-top-utils">
+              {!isOnlineMatch && (
                 <button
                   type="button"
-                  className="btn-tactile btn-primary"
-                  style={{ padding: '5px 11px' }}
-                  onClick={handleAcceptDraw}
+                  className={`desk-util-chip${newGameArmed ? ' is-armed' : ''}`}
+                  onClick={() => {
+                    if (!newGameArmed) {
+                      setNewGameArmed(true);
+                      return;
+                    }
+                    setNewGameArmed(false);
+                    handleNewLocalGame();
+                  }}
                 >
-                  수락
+                  <span>{newGameArmed ? '새 대국 확인' : '재시작'}</span>
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                className="desk-util-chip"
+                onClick={() => setManualFlip((v) => !v)}
+                title="보드 회전 (F)"
+              >
+                <IconFlip size={13} />
+                <span>회전</span>
+              </button>
+              <button
+                type="button"
+                className="desk-util-chip"
+                onClick={() => setSoundEnabled((v) => !v)}
+                title="효과음 켜기/끄기 (M)"
+              >
+                {soundEnabled ? <IconSoundOn size={13} /> : <IconSoundOff size={13} />}
+                <span>소리</span>
+              </button>
+              <button
+                type="button"
+                className="desk-util-chip"
+                onClick={() => setSettingsOpen((v) => !v)}
+              >
+                <IconSettings size={13} />
+                <span>설정</span>
+              </button>
+              <button
+                type="button"
+                className="desk-util-chip"
+                onClick={handleLeaveWithFade}
+              >
+                <IconNavFirst size={13} />
+                <span>로비</span>
+              </button>
+            </div>
+
+            {activePendingDraft && (
+              <AugmentDraftOverlay
+                state={activeLiveState}
+                pendingDraft={activePendingDraft}
+                canControl={canControlDraft}
+                selectedChoiceIndex={selectedChoiceIndex}
+                eligibleTargetIds={eligibleTargetIds}
+                pickedTargetIds={pickedTargetIds}
+                deckAnchorRef={deckAnchorRef}
+                isMiniBishopActive={hasGlobalAugment(
+                  activeLiveState,
+                  GLOBAL_MINI_BISHOP_ID
+                )}
+                onSelectChoice={setSelectedChoiceIndex}
+                onSelectTarget={handleSelectAugmentTarget}
+                onClearChoice={() => {
+                  setSelectedChoiceIndex(null);
+                  setPickedTargetIds([]);
+                }}
+                onPassDraft={handlePassDraft}
+              />
             )}
 
-            {zenResult && (
-              <div className="zen-result-bar">
-                <div className="result-headline">
-                  <strong style={{ fontSize: '14px' }}>{zenResult.title}</strong>
-                  <span className="result-reason">{zenResult.reason}</span>
+            <div className={`desk-viewport${deskEntering ? ' entering' : ''}`}>
+              {/* Left Column: Brass Global Rule Plaque + Stitched Notebook + Bottom Draft Status Pill */}
+              <aside className="desk-col-left">
+                <div className="desk-plaque">
+                  <div className="plaque-head">
+                    <span>글로벌 증강</span>
+                    <span className={activeGlobalDef ? 'plaque-state is-on' : 'plaque-state'}>
+                      {activeGlobalDef ? '적용 중' : '없음'}
+                    </span>
+                  </div>
+                  <div className="plaque-rule">
+                    <div className="plaque-rule-icon">
+                      {activeGlobalDef?.id === GLOBAL_UPRISING_ID ? (
+                        <MonolithPiece owner="w" type="P" augmentId={GLOBAL_UPRISING_ID} />
+                      ) : activeGlobalDef?.id === GLOBAL_FRIENDLY_FIRE_ID ? (
+                        <MonolithPiece owner="w" type="N" augmentId={GLOBAL_FRIENDLY_FIRE_ID} />
+                      ) : activeGlobalDef?.id === GLOBAL_CHESS960_ID ? (
+                        <MonolithPiece owner="w" type="R" augmentId={GLOBAL_CHESS960_ID} />
+                      ) : activeGlobalDef?.id === GLOBAL_TRUE_EQUALITY_ID ? (
+                        <MonolithPiece owner="w" type="P" augmentId={GLOBAL_TRUE_EQUALITY_ID} />
+                      ) : (
+                        <MonolithPiece
+                          owner="w"
+                          type="P"
+                          isMiniBishop={activeGlobalDef?.id === GLOBAL_MINI_BISHOP_ID}
+                        />
+                      )}
+                    </div>
+                    <strong className="plaque-rule-title">
+                      {activeGlobalDef ? activeGlobalDef.name : '기본 체스 규칙'}
+                    </strong>
+                  </div>
+                  <p className="plaque-rule-desc">
+                    {activeGlobalDef
+                      ? activeGlobalDef.description
+                      : '이번 대국은 글로벌 규칙 없이 진행됩니다.'}
+                  </p>
                 </div>
-                {!isOnlineMatch ? (
+
+                <div className="notebook-pad">
+                  <div className="notebook-stitch" aria-hidden="true" />
+                  <div className="notebook-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={notebookTab === 'moves'}
+                      className={`notebook-tab-btn${notebookTab === 'moves' ? ' active' : ''}`}
+                      onClick={() => setNotebookTab('moves')}
+                    >
+                      기보
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={notebookTab === 'chat'}
+                      className={`notebook-tab-btn${notebookTab === 'chat' ? ' active' : ''}`}
+                      onClick={() => {
+                        setNotebookTab('chat');
+                        setUnreadChat(false);
+                      }}
+                    >
+                      <span>채팅</span>
+                      {unreadChat && <span className="chat-unread-dot visible" aria-label="새 메시지" />}
+                    </button>
+                  </div>
+
+                  {notebookTab === 'moves' ? (
+                    <div ref={moveListRef} className="notebook-pane active slim-scroll">
+                      {movePairs.length === 0 ? (
+                        <div className="move-empty">첫 수를 두세요</div>
+                      ) : (
+                        <div className="move-list">
+                          {movePairs.map((pair) => (
+                            <div key={pair.roundNum} className="move-row">
+                              <span className="move-ledger-num tnum">{pair.roundNum}.</span>
+                              {pair.white ? (
+                                <button
+                                  type="button"
+                                  className={`move-ledger-cell tnum${
+                                    activePly === pair.white.ply ? ' is-current' : ''
+                                  }`}
+                                  onClick={() =>
+                                    setHistoryIndex(
+                                      pair.white!.ply >= totalPlies ? null : pair.white!.ply
+                                    )
+                                  }
+                                >
+                                  {pair.white.san}
+                                </button>
+                              ) : (
+                                <span />
+                              )}
+                              {pair.black ? (
+                                <button
+                                  type="button"
+                                  className={`move-ledger-cell tnum${
+                                    activePly === pair.black.ply ? ' is-current' : ''
+                                  }`}
+                                  onClick={() =>
+                                    setHistoryIndex(
+                                      pair.black!.ply >= totalPlies ? null : pair.black!.ply
+                                    )
+                                  }
+                                >
+                                  {pair.black.san}
+                                </button>
+                              ) : (
+                                <span />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="notebook-pane active">
+                      <div ref={chatLogRef} id="chatLog" className="chat-log slim-scroll">
+                        {chatMessages.length === 0 ? (
+                          <p className="chat-empty-note">대화가 아직 없습니다</p>
+                        ) : (
+                          chatMessages.map((m) => {
+                            const isSelfMsg = isOnlineMatch
+                              ? m.seat === onlineSeat
+                              : m.seat === bottomColor;
+                            return (
+                              <div
+                                key={m.id}
+                                className={`chat-msg${isSelfMsg ? ' self' : ''}`}
+                              >
+                                <div className="chat-msg-author">{m.author}</div>
+                                <div className="chat-msg-text">{m.text}</div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                      <form
+                        id="chatForm"
+                        className="chat-form"
+                        onSubmit={(ev) => {
+                          ev.preventDefault();
+                          handleSendChat(deskChatInput);
+                          setDeskChatInput('');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          className="chat-input"
+                          maxLength={160}
+                          placeholder="메시지 입력"
+                          value={deskChatInput}
+                          onChange={(e) => setDeskChatInput(e.target.value)}
+                        />
+                        <button type="submit" className="chat-send-btn">
+                          전송
+                        </button>
+                      </form>
+                    </div>
+                  )}
+                </div>
+
+                <div className="draft-status-pill tnum" id="deskDraftStatus">
+                  {!showDeckEconomy
+                    ? '일반 체스 대국'
+                    : activePendingDraft
+                      ? '증강 선택 진행 중'
+                      : hasFreeTicketReady
+                        ? '시작 증강 드로우 대기'
+                        : canOpenDraft
+                          ? '강화권 사용 가능'
+                          : nextTicketRounds === 0
+                            ? '카드 지급 준비 완료'
+                            : `다음 카드 ${nextTicketRounds}라운드 후`}
+                </div>
+              </aside>
+
+              {/* Center Column: Disconnect Grace + Draw Offer + Opponent Bar + Walnut Board + Self Bar */}
+              <div className="desk-col-center">
+                {isOnlineMatch && !opponentConnected && graceRemainingSec !== null && (
+                  <div className="disconnect-grace-banner" role="status">
+                    <span>상대 연결이 끊겼습니다</span>
+                    <span className="tnum">{graceRemainingSec}초 내 미복귀 시 기권패</span>
+                  </div>
+                )}
+
+                {isOnlineMatch && wsStatus !== 'connected' && !endingMeta && (
+                  <div className="disconnect-grace-banner" role="status">
+                    <span>서버와 연결이 끊어졌습니다</span>
+                    <button
+                      type="button"
+                      className="btn-tactile btn-secondary"
+                      style={{ padding: '3px 9px', fontSize: '11px' }}
+                      onClick={() => wsClientRef.current?.reconnectNow()}
+                    >
+                      재연결
+                    </button>
+                  </div>
+                )}
+
+                {incomingDrawOffer && (
+                  <div className="disconnect-grace-banner" role="status">
+                    <span>상대가 무승부를 제안했습니다</span>
+                    <button
+                      type="button"
+                      className="btn-tactile btn-primary"
+                      style={{ padding: '3px 9px', fontSize: '11px' }}
+                      onClick={handleAcceptDraw}
+                    >
+                      수락
+                    </button>
+                  </div>
+                )}
+
+                <div className="board-column">
+                  <PlayerBar
+                    color={topColor}
+                    label={
+                      isOnlineMatch
+                        ? topColor === onlineSeat
+                          ? profile.id
+                          : opponentProfile?.name ?? '상대'
+                        : topColor === 'w'
+                          ? profile.id
+                          : '상대'
+                    }
+                    subtitle={
+                      isOnlineMatch
+                        ? String(
+                            topColor === onlineSeat
+                              ? profile.rating
+                              : opponentProfile?.rating ?? 1200
+                          )
+                        : topColor === 'w'
+                          ? '백'
+                          : '흑'
+                    }
+                    avatar={
+                      isOnlineMatch
+                        ? topColor === onlineSeat
+                          ? profile.avatar
+                          : opponentProfile?.avatar
+                        : topColor === 'w'
+                          ? profile.avatar
+                          : undefined
+                    }
+                    avatarSize={38}
+                    pieceSet={pieceSet}
+                    isTurn={
+                      displayedState.phase === 'MAIN_TURN' &&
+                      displayedState.turn === topColor
+                    }
+                    inThreat={displayedState.advisoryInCheck[topColor]}
+                    disconnected={
+                      isOnlineMatch && topColor !== onlineSeat && !opponentConnected
+                    }
+                    clockMs={
+                      isOnlineMatch
+                        ? topColor === 'w'
+                          ? displayClocks.wMs
+                          : displayClocks.bMs
+                        : null
+                    }
+                    clockActive={isOnlineMatch && displayClocks.active === topColor}
+                    freeTickets={displayedState.freeTickets[topColor]}
+                    regularTickets={displayedState.tickets[topColor]}
+                    pawnCount={
+                      isTrueEquality ? countLivingPawns(displayedState, topColor) : undefined
+                    }
+                    capturedCounts={
+                      topColor === 'w'
+                        ? capturedSummary.capturedByWhite
+                        : capturedSummary.capturedByBlack
+                    }
+                    materialLead={
+                      topColor === 'w'
+                        ? Math.max(0, capturedSummary.whiteAdvantage)
+                        : Math.max(0, -capturedSummary.whiteAdvantage)
+                    }
+                  />
+
+                  <div className="board-stage-box board-walnut-bezel">
+                    {!activePendingDraft && activeChainCopy && (
+                      <div className="draft-floating-banner is-targeting">
+                        <div className="draft-banner-left">
+                          <span className="draft-selected-pill">연속 행동</span>
+                          <span className="draft-banner-text">{activeChainCopy}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {toastMsg && (
+                      <div className="stage-toast" role="alert">
+                        {toastMsg}
+                      </div>
+                    )}
+
+                    <ChessBoard
+                      state={displayedState}
+                      lastEvents={activeEvents}
+                      flipped={flipped}
+                      interactive={isBoardInteractive}
+                      allowedColor={allowedColor}
+                      viewerColor={isOnlineMatch ? onlineSeat : null}
+                      legalDestinations={legalDestinations}
+                      pieceSet={pieceSet}
+                      moveSpeed={moveSpeed}
+                      disableAnimation={isScrubbing}
+                      targetingAugmentId={targetingAugmentId}
+                      eligibleTargetIds={eligibleTargetIds}
+                      pickedTargetIds={pickedTargetIds}
+                      onSelectAugmentTarget={handleSelectAugmentTarget}
+                      onHoverPiece={handleHoverPiece}
+                      onMove={handleMove}
+                    />
+                  </div>
+
+                  <PlayerBar
+                    color={bottomColor}
+                    label={
+                      isOnlineMatch
+                        ? bottomColor === onlineSeat
+                          ? profile.id
+                          : opponentProfile?.name ?? '상대'
+                        : bottomColor === 'w'
+                          ? profile.id
+                          : '상대'
+                    }
+                    subtitle={
+                      isOnlineMatch
+                        ? String(
+                            bottomColor === onlineSeat
+                              ? profile.rating
+                              : opponentProfile?.rating ?? 1200
+                          )
+                        : bottomColor === 'w'
+                          ? '백'
+                          : '흑'
+                    }
+                    avatar={
+                      isOnlineMatch
+                        ? bottomColor === onlineSeat
+                          ? profile.avatar
+                          : opponentProfile?.avatar
+                        : bottomColor === 'w'
+                          ? profile.avatar
+                          : undefined
+                    }
+                    avatarSize={38}
+                    pieceSet={pieceSet}
+                    isTurn={
+                      displayedState.phase === 'MAIN_TURN' &&
+                      displayedState.turn === bottomColor
+                    }
+                    inThreat={displayedState.advisoryInCheck[bottomColor]}
+                    disconnected={
+                      isOnlineMatch && bottomColor !== onlineSeat && !opponentConnected
+                    }
+                    clockMs={
+                      isOnlineMatch
+                        ? bottomColor === 'w'
+                          ? displayClocks.wMs
+                          : displayClocks.bMs
+                        : null
+                    }
+                    clockActive={isOnlineMatch && displayClocks.active === bottomColor}
+                    freeTickets={displayedState.freeTickets[bottomColor]}
+                    regularTickets={displayedState.tickets[bottomColor]}
+                    pawnCount={
+                      isTrueEquality ? countLivingPawns(displayedState, bottomColor) : undefined
+                    }
+                    capturedCounts={
+                      bottomColor === 'w'
+                        ? capturedSummary.capturedByWhite
+                        : capturedSummary.capturedByBlack
+                    }
+                    materialLead={
+                      bottomColor === 'w'
+                        ? Math.max(0, capturedSummary.whiteAdvantage)
+                        : Math.max(0, -capturedSummary.whiteAdvantage)
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Right Column: Live Hover Card + Physical Card Deck + Draw/Resign */}
+              <aside className="desk-col-right">
+                <div className="hover-card-slot">
+                  <DeskHoverCardSlot boardState={displayedState} hoverStore={hoverStore} />
+                </div>
+
+                {showDeckEconomy && (
+                  <div className="deck-dock">
+                    <button
+                      ref={deckAnchorRef}
+                      id="deckStackBtn"
+                      type="button"
+                      className="deck-stack-btn"
+                      disabled={!canOpenDraft}
+                      onClick={() => {
+                        sfx.playCardSelect();
+                        handleStartDraft();
+                      }}
+                      title={canOpenDraft ? '증강 카드 뽑기' : '현재 뽑을 수 있는 카드 없음'}
+                    >
+                      <span className="deck-layer l1" aria-hidden="true" />
+                      <span className="deck-layer l2" aria-hidden="true" />
+                      <span className="deck-layer l3" aria-hidden="true">
+                        <span className="deck-frame-inner">
+                          <span className="deck-diamond" />
+                        </span>
+                      </span>
+                    </button>
+
+                    <div className="deck-meta">
+                      <div className="deck-meta-title">카드 뭉치</div>
+                      <div className="deck-meta-sub tnum">
+                        보유 {activeLiveState.freeTickets[activeTurnPlayer] + activeLiveState.tickets[activeTurnPlayer]}장
+                      </div>
+                      <button
+                        type="button"
+                        className="deck-draw-btn"
+                        disabled={!canOpenDraft}
+                        onClick={() => {
+                          sfx.playCardSelect();
+                          handleStartDraft();
+                        }}
+                      >
+                        카드 뽑기
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="desk-actions-row">
                   <button
                     type="button"
-                    className="btn-tactile btn-primary"
-                    style={{ padding: '5px 11px' }}
-                    onClick={handleNewLocalGame}
+                    className="desk-util-btn"
+                    disabled={activeLiveState.phase !== 'MAIN_TURN'}
+                    onClick={handleOfferDraw}
                   >
-                    새 게임
+                    무승부
                   </button>
-                ) : (
                   <button
                     type="button"
-                    className="btn-tactile btn-primary"
-                    style={{ padding: '5px 11px' }}
+                    className={`desk-util-btn danger${resignArmed ? ' is-armed' : ''}`}
+                    disabled={activeLiveState.phase === 'GAME_OVER'}
                     onClick={() => {
-                      if (roomCode && wsClientRef.current) {
-                        setRematchStatusText('재대국 수락 대기 중');
-                        wsClientRef.current.send({ type: 'REQUEST_REMATCH', roomCode });
+                      if (!resignArmed) {
+                        setResignArmed(true);
+                        return;
                       }
+                      setResignArmed(false);
+                      handleResign();
                     }}
                   >
-                    재대국
+                    {resignArmed ? (
+                      <>
+                        <IconCheck size={12} />
+                        확인 기권
+                      </>
+                    ) : (
+                      '기권'
+                    )}
                   </button>
-                )}
-              </div>
-            )}
+                </div>
+              </aside>
+            </div>
           </div>
 
-          {!zenMode && (
-            <CompanionPanel
-              state={activeLiveState}
-              boardState={displayedState}
-              isOnline={isOnlineMatch}
-              localSeat={onlineSeat}
-              roomCode={roomCode}
-              historyIndex={historyIndex}
-              showResultBanner={showResultBanner}
+          {endingMeta && (
+            <MatchEndingOverlay
+              outcome={endingMeta.outcome}
+              headline={endingMeta.headline}
+              reasonLabel={endingMeta.reasonLabel}
+              ratingFrom={endingRatingDelta?.from ?? profile.rating}
+              ratingTo={endingRatingDelta?.to ?? profile.rating}
+              showRating={isOnlineMatch}
               rematchStatusText={isOnlineMatch ? rematchStatusText : null}
-              hoverStore={hoverStore}
-              canOpenDraft={canOpenDraft}
-              hasFreeTicketReady={hasFreeTicketReady}
-              onStartDraft={handleStartDraft}
-              onSelectHistoryIndex={setHistoryIndex}
-              onNewLocalGame={handleNewLocalGame}
-              onResign={handleResign}
-              onOfferDraw={handleOfferDraw}
-              onAcceptDraw={handleAcceptDraw}
-              onRequestRematch={() => {
-                if (roomCode && wsClientRef.current) {
+              onShakeTransform={setDeskShakeTransform}
+              onRematch={() => {
+                if (!isOnlineMatch) {
+                  handleNewLocalGame();
+                } else if (roomCode && wsClientRef.current) {
                   setRematchStatusText('재대국 수락 대기 중');
                   wsClientRef.current.send({ type: 'REQUEST_REMATCH', roomCode });
                 }
               }}
+              onLeave={handleLeaveWithFade}
             />
           )}
-        </div>
-      </main>
 
-      <OnlinePopover
-        open={onlineOpen}
-        wsUrl={wsUrl}
-        defaultWsUrl={BUILT_IN_SERVER_URL}
-        wsStatus={wsStatus}
-        wsDetail={wsDetail}
-        selectedTimeControl={selectedTc}
-        roomCode={roomCode}
-        localSeat={onlineSeat}
-        opponentConnected={opponentConnected}
-        isQueued={isQueued}
-        joinCodeInput={joinCodeInput}
-        onClose={() => setOnlineOpen(false)}
-        onChangeWsUrl={setWsUrl}
-        onConnectWs={() => wsClientRef.current?.connect(wsUrl)}
-        onDisconnectWs={() => {
-          wsClientRef.current?.disconnect();
-          setRoomCode(null);
-          setOnlineSeat(null);
-          setIsQueued(false);
-          setOnlineState(createInitialState('classic-king-capture'));
-          setOnlineActions([]);
-          setOnlineEvents([]);
-        }}
-        onChangeTimeControl={setSelectedTc}
-        onQuickMatch={() =>
-          wsClientRef.current?.send({
-            type: 'QUICK_MATCH',
-            timeControlId: selectedTc,
-            modeId: 'classic-king-capture',
-          })
-        }
-        onCancelQuickMatch={() =>
-          wsClientRef.current?.send({ type: 'CANCEL_QUICK_MATCH' })
-        }
-        onCreateRoom={() =>
-          wsClientRef.current?.send({
-            type: 'CREATE_ROOM',
-            timeControlId: selectedTc,
-            modeId: 'classic-king-capture',
-          })
-        }
-        onChangeJoinCodeInput={setJoinCodeInput}
-        onJoinRoom={() =>
-          wsClientRef.current?.send({
-            type: 'JOIN_ROOM',
-            roomCode: joinCodeInput,
-          })
-        }
-        onLeaveRoom={() => {
-          if (roomCode) {
-            wsClientRef.current?.send({ type: 'LEAVE_ROOM', roomCode });
-          }
-          setRoomCode(null);
-          setOnlineSeat(null);
-          setOpponentConnected(false);
-          setOnlineState(createInitialState('classic-king-capture'));
-          setOnlineActions([]);
-          setOnlineEvents([]);
-          setRematchStatusText(null);
-        }}
-      />
+          <div
+            className={`leave-fade-veil${leaveFading ? ' is-solid' : ''}`}
+            aria-hidden="true"
+          />
 
-      <SettingsPopover
-        open={settingsOpen}
-        profile={profile}
-        surface={surface}
-        boardTheme={boardTheme}
-        pieceSet={pieceSet}
-        moveSpeed={moveSpeed}
-        soundVolume={soundVolume}
-        autoFlipLocal={autoFlipLocal}
-        isDesktop={isDesktop}
-        updateState={updateState}
-        updateStatusNote={updateStatusNote}
-        onClose={() => setSettingsOpen(false)}
-        onChangeSurface={setSurface}
-        onChangeBoardTheme={setBoardTheme}
-        onChangePieceSet={setPieceSet}
-        onChangeMoveSpeed={setMoveSpeed}
-        onChangeSoundVolume={setSoundVolume}
-        onToggleAutoFlipLocal={() => setAutoFlipLocal((v) => !v)}
-        onCheckUpdates={() => void runUpdateCheck({ silent: false })}
-      />
+          <SettingsPopover
+            open={settingsOpen}
+            profile={profile}
+            surface={surface}
+            boardTheme={boardTheme}
+            pieceSet={pieceSet}
+            moveSpeed={moveSpeed}
+            soundVolume={soundVolume}
+            autoFlipLocal={autoFlipLocal}
+            isDesktop={isDesktop}
+            updateState={updateState}
+            updateStatusNote={updateStatusNote}
+            onClose={() => setSettingsOpen(false)}
+            onChangeSurface={setSurface}
+            onChangeBoardTheme={setBoardTheme}
+            onChangePieceSet={setPieceSet}
+            onChangeMoveSpeed={setMoveSpeed}
+            onChangeSoundVolume={setSoundVolume}
+            onToggleAutoFlipLocal={() => setAutoFlipLocal((v) => !v)}
+            onCheckUpdates={() => void runUpdateCheck({ silent: false })}
+          />
         </div>
       )}
 

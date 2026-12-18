@@ -8,7 +8,7 @@ import {
   type PendingDraft,
   type PieceType,
 } from '@chesu/engine';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { sfx } from '../audio/sfx.js';
 import { prefersReducedMotion } from '../motion/spring.js';
 import { IconBoard } from './icons.js';
@@ -35,6 +35,8 @@ interface AugmentDraftOverlayProps {
   canControl: boolean;
   selectedChoiceIndex: 0 | 1 | 2 | null;
   eligibleTargetIds: PieceId[];
+  pickedTargetIds?: PieceId[];
+  deckAnchorRef?: React.RefObject<HTMLButtonElement | null>;
   isMiniBishopActive: boolean;
   onSelectChoice: (choiceIndex: 0 | 1 | 2) => void;
   onSelectTarget: (targetPieceId: PieceId) => void;
@@ -43,9 +45,9 @@ interface AugmentDraftOverlayProps {
 }
 
 const FAN_LAYOUT = [
-  { dealX: '222px', dealRot: '-7deg', fanRot: '-2.2deg', fanY: '8px', delayMs: 0 },
-  { dealX: '0px', dealRot: '0deg', fanRot: '0deg', fanY: '0px', delayMs: 65 },
-  { dealX: '-222px', dealRot: '7deg', fanRot: '2.2deg', fanY: '8px', delayMs: 130 },
+  { startRot: -14, midRot: -6, fanRot: '-2.2deg', fanY: '8px', delayMs: 90 },
+  { startRot: -4, midRot: 0, fanRot: '0deg', fanY: '0px', delayMs: 280 },
+  { startRot: 12, midRot: 6, fanRot: '2.2deg', fanY: '8px', delayMs: 470 },
 ] as const;
 
 export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
@@ -54,6 +56,8 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
   canControl,
   selectedChoiceIndex,
   eligibleTargetIds,
+  pickedTargetIds = [],
+  deckAnchorRef,
   isMiniBishopActive,
   onSelectChoice,
   onSelectTarget,
@@ -62,47 +66,159 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
 }) => {
   const [peekingBoard, setPeekingBoard] = useState(false);
   const [flippedMask, setFlippedMask] = useState<boolean[]>([false, false, false]);
+  const [peeledCount, setPeeledCount] = useState(0);
+  const [deckRectStyle, setDeckRectStyle] = useState<React.CSSProperties | null>(null);
+  const [proxyRecoiling, setProxyRecoiling] = useState(false);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  const slotRefs = useRef<Array<HTMLDivElement | null>>([null, null, null]);
+  const dealtSignatureRef = useRef<string | null>(null);
 
   const draftSignature = `${pendingDraft.player}-${pendingDraft.source}-${pendingDraft.offers
     .map((o) => o.augmentId)
     .join(',')}`;
 
-  // Staggered deal-from-deck + flip reveal (depends strictly on draftSignature & canControl)
-  useEffect(() => {
-    setPeekingBoard(false);
-
+  // Staggered deck-origin deal-from-deck + flip reveal (StrictMode-safe)
+  useLayoutEffect(() => {
     if (!canControl) {
       setFlippedMask([true, true, true]);
+      setDeckRectStyle(null);
       return;
     }
 
-    if (prefersReducedMotion()) {
+    const prevSig = dealtSignatureRef.current;
+    if (prevSig !== draftSignature) {
+      setPeekingBoard(false);
+    }
+
+    if (peekingBoard || selectedChoiceIndex !== null) {
+      setDeckRectStyle(null);
+      return;
+    }
+
+    if (prevSig === draftSignature) {
       setFlippedMask([true, true, true]);
+      return;
+    }
+    dealtSignatureRef.current = draftSignature;
+
+    let dealCompleted = false;
+    if (prefersReducedMotion()) {
+      dealCompleted = true;
+      setFlippedMask([true, true, true]);
+      setPeeledCount(pendingDraft.offers.length);
+      setDeckRectStyle(null);
       sfx.playCardDeal(0);
       return;
     }
 
     setFlippedMask([false, false, false]);
+    setPeeledCount(0);
+
+    const scrimEl = scrimRef.current;
+    const scrimBox = scrimEl?.getBoundingClientRect();
+    const anchorBox = deckAnchorRef?.current?.getBoundingClientRect();
+    const hasAnchor = Boolean(anchorBox && anchorBox.width > 8 && anchorBox.height > 8);
+
+    const deckCenterX = hasAnchor && anchorBox
+      ? anchorBox.left + anchorBox.width / 2
+      : scrimBox
+        ? scrimBox.right - 92
+        : window.innerWidth - 110;
+    const deckCenterY = hasAnchor && anchorBox
+      ? anchorBox.top + anchorBox.height / 2
+      : scrimBox
+        ? scrimBox.bottom - 120
+        : window.innerHeight - 130;
+
+    if (scrimBox) {
+      const w = hasAnchor && anchorBox ? Math.round(anchorBox.width) : 68;
+      const h = hasAnchor && anchorBox ? Math.round(anchorBox.height) : 100;
+      setDeckRectStyle({
+        left: `${Math.round(deckCenterX - scrimBox.left - w / 2)}px`,
+        top: `${Math.round(deckCenterY - scrimBox.top - h / 2)}px`,
+        width: `${w}px`,
+        height: `${h}px`,
+      });
+    }
+
     const timers: ReturnType<typeof setTimeout>[] = [];
+    const anims: Animation[] = [];
     const offerCount = pendingDraft.offers.length;
 
     for (let idx = 0; idx < offerCount; idx++) {
-      const t = setTimeout(() => {
-        sfx.playCardDeal(idx);
-        setFlippedMask((prev) => {
-          const next = [...prev];
-          next[idx] = true;
-          return next;
-        });
-      }, 80 + idx * 75);
-      timers.push(t);
+      const slotEl = slotRefs.current[idx];
+      const fan = FAN_LAYOUT[idx] ?? FAN_LAYOUT[1];
+      const startDelay = fan.delayMs;
+
+      if (slotEl) {
+        const slotBox = slotEl.getBoundingClientRect();
+        const slotCenterX = slotBox.left + slotBox.width / 2;
+        const slotCenterY = slotBox.top + slotBox.height / 2;
+        const dx = deckCenterX - slotCenterX;
+        const dy = deckCenterY - slotCenterY;
+
+        const anim = slotEl.animate(
+          [
+            {
+              offset: 0,
+              opacity: 1,
+              transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(0.333) rotate(-6deg)`,
+            },
+            {
+              offset: 0.42,
+              opacity: 1,
+              transform: `translate3d(${(dx * 0.46).toFixed(1)}px, ${(dy * 0.3 - 54).toFixed(1)}px, 0) scale(0.78) rotate(-8deg)`,
+            },
+            {
+              offset: 1,
+              opacity: 1,
+              transform: `translate3d(0px, ${fan.fanY}, 0) scale(1) rotate(${fan.fanRot})`,
+            },
+          ],
+          {
+            duration: 340,
+            delay: startDelay,
+            easing: 'cubic-bezier(0.2, 0.9, 0.24, 1)',
+            fill: 'backwards',
+          }
+        );
+        anims.push(anim);
+      }
+
+      timers.push(
+        setTimeout(() => {
+          sfx.playCardDeal(idx);
+          setPeeledCount(idx + 1);
+          setProxyRecoiling(true);
+          timers.push(setTimeout(() => setProxyRecoiling(false), 100));
+        }, startDelay)
+      );
+
+      timers.push(
+        setTimeout(() => {
+          sfx.playCardSnap(idx);
+          setFlippedMask((prev) => {
+            const next = [...prev];
+            next[idx] = true;
+            return next;
+          });
+          if (idx === offerCount - 1) {
+            dealCompleted = true;
+            timers.push(setTimeout(() => setDeckRectStyle(null), 260));
+          }
+        }, startDelay + 230)
+      );
     }
 
     return () => {
       for (const t of timers) clearTimeout(t);
+      for (const a of anims) a.cancel();
+      if (!dealCompleted) {
+        dealtSignatureRef.current = prevSig;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftSignature, canControl]);
+  }, [draftSignature, canControl, peekingBoard, selectedChoiceIndex]);
 
   const allFlipped =
     pendingDraft.offers.length === 0 ||
@@ -177,6 +293,8 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
     const picked = pendingDraft.offers[selectedChoiceIndex];
     const def = picked ? getAugment(picked.augmentId) : undefined;
     const targetType: PieceType = picked?.targetPieceType ?? def?.pieceType ?? 'P';
+    const pickedCount = pickedTargetIds.length;
+    const isFreeDual = Boolean(def?.symmetricPair && eligibleTargetIds.length >= 2);
     return (
       <div className="draft-floating-banner is-targeting">
         <div className="draft-banner-left">
@@ -192,17 +310,17 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
           )}
           <span className="draft-selected-pill">{def?.name ?? picked?.augmentId}</span>
           <span className="draft-banner-text">
-            적용할 {PIECE_KO_ACCUSATIVE[targetType]} 선택하세요
-            {def?.symmetricPair
-              ? eligibleTargetIds.length > 0
-                ? ' (대칭 폰 동시 적용)'
-                : ''
-              : ''}
-            {eligibleTargetIds.length === 1 ? ' · Enter 즉시 적용' : ''}
+            {isFreeDual
+              ? `적용할 폰을 순서대로 2기 선택하세요 (${pickedCount}/2)`
+              : `적용할 ${PIECE_KO_ACCUSATIVE[targetType]} 선택하세요${
+                  eligibleTargetIds.length === 1 && pickedCount === 0
+                    ? ' (Enter 즉시 적용)'
+                    : ''
+                }`}
           </span>
         </div>
         <div className="draft-banner-actions">
-          {eligibleTargetIds.length === 1 && (
+          {eligibleTargetIds.length === 1 && !isFreeDual && pickedCount === 0 && (
             <button
               type="button"
               className="btn-tactile btn-primary"
@@ -218,7 +336,7 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
             style={{ padding: '4px 10px', fontSize: '11.5px' }}
             onClick={onClearChoice}
           >
-            다시 선택
+            {pickedCount > 0 ? '선택 초기화' : '다시 선택'}
           </button>
         </div>
       </div>
@@ -264,11 +382,30 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
 
   return (
     <div
+      ref={scrimRef}
       className="board-modal-scrim"
       role="dialog"
       aria-modal="true"
       aria-label="증강 선택"
     >
+      {deckRectStyle && (
+        <div
+          className={`draft-deck-proxy visible${proxyRecoiling ? ' recoil' : ''}`}
+          style={deckRectStyle}
+          aria-hidden="true"
+        >
+          {(['l3', 'l2', 'l1'] as const).map((cls, peelOrder) => (
+            <div
+              key={cls}
+              className={`deck-layer ${cls}${peeledCount > peelOrder ? ' dealt' : ''}`}
+            >
+              <div className="deck-frame-inner">
+                <div className="deck-diamond" />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="draft-tabletop">
         {/* Frameless Header */}
         <div className="spread-topbar">
@@ -276,13 +413,13 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
             <div className="spread-eyebrow-row">
               <span className={`color-pip is-${pendingDraft.player}`} />
               <span className="spread-eyebrow tnum">
-                {pendingDraft.player === 'w' ? '백' : '흑'} ·{' '}
+                {pendingDraft.player === 'w' ? '백' : '흑'}{' '}
                 {isFree ? '첫 증강 (턴 미소모)' : '정기 증강 (턴 소모)'}
               </span>
               <span
                 className={`inspector-tier is-tier-${sharedTier.toLowerCase()} tnum`}
               >
-                {TIER_LABEL[sharedTier]} · 양측 동일 등급
+                {TIER_LABEL[sharedTier]} (양측 동일 등급)
               </span>
             </div>
             <h2 className="spread-title">증강 선택</h2>
@@ -314,16 +451,16 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
             ).length;
 
             const slotStyle = {
-              '--deal-x': fan.dealX,
-              '--deal-rot': fan.dealRot,
               '--fan-rot': fan.fanRot,
               '--fan-y': fan.fanY,
-              animationDelay: `${fan.delayMs}ms`,
             } as React.CSSProperties;
 
             return (
               <div
                 key={`${offer.augmentId}-${idx}`}
+                ref={(el) => {
+                  slotRefs.current[idx] = el;
+                }}
                 className={`spread-card-slot${isFlipped ? ' is-flipped' : ''}`}
                 style={slotStyle}
               >
@@ -350,7 +487,7 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
                     <div className={`spread-art-stage ${stageToneClass}`}>
                       <span className={`spread-tier-bar ${tierClass}`} aria-hidden="true" />
                       <span className="spread-corner-piece tnum">
-                        {offer.targetPieceType ?? 'P'} · {eligibleCount}기
+                        {offer.targetPieceType ?? 'P'} {eligibleCount}기
                       </span>
                       <span className={`spread-tier-pill ${tierClass} tnum`}>
                         {TIER_LABEL[tier]}
@@ -380,7 +517,7 @@ export const AugmentDraftOverlay: React.FC<AugmentDraftOverlayProps> = ({
                           {def?.name ?? offer.augmentId}
                         </strong>
                         {def?.symmetricPair ? (
-                          <span className="spread-pair-tag tnum">대칭 ×2</span>
+                          <span className="spread-pair-tag tnum">자유 2기</span>
                         ) : offer.augmentId === PAWN_SUICIDE_ID ? (
                           <span className="spread-pair-tag tnum">1기 한정</span>
                         ) : null}

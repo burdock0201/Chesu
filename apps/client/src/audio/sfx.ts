@@ -894,7 +894,240 @@ class ChesuSfx {
           osc.start(t + 0.068);
           osc.stop(t + 0.26);
         }
+      } else if (augmentId === 'king-necromancer') {
+        // Low bone-on-wood strike + eerie low bronze bell resonance
+        this.emitWoodStrike(graph, t, 185, 0.78, 0.22);
+        emitMechClick(t + 0.025, 1750, 0.24, 0.042);
+        const bg = ctx.createGain();
+        bg.gain.setValueAtTime(0.0001, t + 0.01);
+        bg.gain.linearRampToValueAtTime(0.08, t + 0.025);
+        bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+        for (const freq of [196.0, 293.66]) {
+          const osc = ctx.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, t + 0.01);
+          osc.connect(bg).connect(dest);
+          osc.start(t + 0.01);
+          osc.stop(t + 0.36);
+        }
       }
+    } catch {}
+  }
+
+  playBootHum(): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest } = graph;
+      const t = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(58, t);
+      osc.frequency.linearRampToValueAtTime(72, t + 0.55);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.045, t + 0.2);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.72);
+      osc.connect(g).connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.75);
+    } catch {}
+  }
+
+  playLampSwitch(on: boolean): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest, pink } = graph;
+      const t = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = pink;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(on ? 1950 : 1450, t);
+      bp.Q.value = 3.2;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.32, t + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.048);
+      src.connect(bp).connect(g).connect(dest);
+      src.start(t, 0, 0.06);
+      this.emitWoodStrike(graph, t, on ? 320 : 210, 0.42, 0.14);
+    } catch {}
+  }
+
+  playVoteTick(urgent: boolean): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest } = graph;
+      const t = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(urgent ? 720 : 520, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(urgent ? 0.075 : 0.04, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+      osc.connect(g).connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.09);
+    } catch {}
+  }
+
+  playGlobalConsent(): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest } = graph;
+      const t = ctx.currentTime;
+      this.emitWoodStrike(graph, t, 280, 0.65, 0.22);
+      const freqs = [293.66, 440, 587.33];
+      freqs.forEach((f, idx) => {
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t + idx * 0.055);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t + idx * 0.055);
+        g.gain.linearRampToValueAtTime(0.075, t + idx * 0.055 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + idx * 0.055 + 0.42);
+        osc.connect(g).connect(dest);
+        osc.start(t + idx * 0.055);
+        osc.stop(t + idx * 0.055 + 0.45);
+      });
+    } catch {}
+  }
+
+  playCardSnap(index = 0): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest, pink } = graph;
+      const t = ctx.currentTime;
+      this.emitWoodStrike(graph, t, 310 + index * 32, 0.56, 0.14);
+      const src = ctx.createBufferSource();
+      src.buffer = pink;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1450 + index * 160, t);
+      bp.Q.value = 1.9;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.24, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+      src.connect(bp).connect(g).connect(dest);
+      src.start(t, 0, 0.065);
+    } catch {}
+  }
+
+  playVictoryMuffledShot(): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest, pink } = graph;
+      const t = ctx.currentTime;
+
+      // Muffled distant gunshot in blackout
+      const shot = ctx.createBufferSource();
+      shot.buffer = pink;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(620, t);
+      lp.frequency.exponentialRampToValueAtTime(110, t + 0.24);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.8, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+      shot.connect(lp).connect(g).connect(dest);
+      shot.start(t, 0, 0.28);
+
+      // Slump thud onto tabletop
+      this.emitWoodStrike(graph, t + 0.28, 120, 0.72, 0.36);
+
+      // Brief wet splash noise
+      const spl = ctx.createBufferSource();
+      spl.buffer = pink;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1100, t + 0.38);
+      bp.Q.value = 1.1;
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(0.0001, t + 0.38);
+      sg.gain.linearRampToValueAtTime(0.26, t + 0.4);
+      sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.56);
+      spl.connect(bp).connect(sg).connect(dest);
+      spl.start(t + 0.38, 0, 0.2);
+    } catch {}
+  }
+
+  playDefeatTensionAndCutShot(): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest, pink } = graph;
+      const t = ctx.currentTime;
+
+      // 0..0.92s rising tremor tension
+      const sub = ctx.createOscillator();
+      sub.type = 'sawtooth';
+      sub.frequency.setValueAtTime(48, t);
+      sub.frequency.exponentialRampToValueAtTime(92, t + 0.92);
+      const subLp = ctx.createBiquadFilter();
+      subLp.type = 'lowpass';
+      subLp.frequency.setValueAtTime(160, t);
+      subLp.frequency.linearRampToValueAtTime(520, t + 0.92);
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(0.0001, t);
+      sg.gain.linearRampToValueAtTime(0.16, t + 0.9);
+      sg.gain.setValueAtTime(0.0001, t + 0.93);
+      sub.connect(subLp).connect(sg).connect(dest);
+      sub.start(t);
+      sub.stop(t + 0.94);
+
+      // Half-cut loud gunshot at +0.92s severed cleanly at +1.13s (exact blackout frame)
+      const cutAt = t + 0.92;
+      const shot = ctx.createBufferSource();
+      shot.buffer = pink;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(3400, cutAt);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, cutAt);
+      g.gain.linearRampToValueAtTime(1.05, cutAt + 0.004);
+      g.gain.setValueAtTime(0.88, cutAt + 0.2);
+      g.gain.linearRampToValueAtTime(0.0001, cutAt + 0.212);
+      shot.connect(lp).connect(g).connect(dest);
+      shot.start(cutAt, 0, 0.22);
+
+      const punch = ctx.createOscillator();
+      punch.type = 'triangle';
+      punch.frequency.setValueAtTime(160, cutAt);
+      punch.frequency.exponentialRampToValueAtTime(44, cutAt + 0.19);
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(0.82, cutAt);
+      pg.gain.setValueAtTime(0.0001, cutAt + 0.21);
+      punch.connect(pg).connect(dest);
+      punch.start(cutAt);
+      punch.stop(cutAt + 0.22);
+    } catch {}
+  }
+
+  playRatingTick(up: boolean): void {
+    try {
+      const graph = this.ensureGraph();
+      if (!graph) return;
+      const { ctx, dest } = graph;
+      const t = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(up ? 640 : 280, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.032, t + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.038);
+      osc.connect(g).connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.042);
     } catch {}
   }
 }

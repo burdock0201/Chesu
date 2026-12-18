@@ -53,7 +53,7 @@ export class RoomManager {
     sessionId: string,
     ws: WebSocket,
     profile: PlayerProfile = { name: 'PLAYER', rating: 1200 }
-  ): { ok: true; room: GameRoom } | { ok: false; error: string } {
+  ): { ok: true; room: GameRoom; rejoined: boolean } | { ok: false; error: string } {
     const normalized = roomCode.trim().toUpperCase();
     const room = this.rooms.get(normalized);
     if (!room) {
@@ -64,7 +64,7 @@ export class RoomManager {
     if (existingSeat) {
       room.updateProfile(sessionId, profile);
       room.attachSocket(existingSeat, ws);
-      return { ok: true, room };
+      return { ok: true, room, rejoined: true };
     }
 
     if (room.isFull) {
@@ -73,7 +73,7 @@ export class RoomManager {
 
     this.removeFromQueues(sessionId);
     room.assignSeat('b', sessionId, ws, profile);
-    return { ok: true, room };
+    return { ok: true, room, rejoined: false };
   }
 
   enqueueQuickMatch(
@@ -151,15 +151,19 @@ export class RoomManager {
     for (const [code, room] of this.rooms.entries()) {
       const seat = room.detachSocket(sessionId, ws);
       if (seat) {
-        const opp = seat === 'w' ? 'b' : 'w';
-        room.sendToSeat(opp, {
-          type: 'OPPONENT_STATUS',
-          roomCode: code,
-          connected: false,
-        });
-        if (room.isEmpty && !room.isFull) {
-          room.dispose();
-          this.rooms.delete(code);
+        if (room.isFull) {
+          room.handleSeatDisconnected(seat);
+        } else {
+          const opp = seat === 'w' ? 'b' : 'w';
+          room.sendToSeat(opp, {
+            type: 'OPPONENT_STATUS',
+            roomCode: code,
+            connected: false,
+          });
+          if (room.isEmpty) {
+            room.dispose();
+            this.rooms.delete(code);
+          }
         }
       }
     }
@@ -170,12 +174,7 @@ export class RoomManager {
     if (!room) return;
     const seat = room.detachSocket(sessionId, ws);
     if (seat) {
-      const opp = seat === 'w' ? 'b' : 'w';
-      room.sendToSeat(opp, {
-        type: 'OPPONENT_STATUS',
-        roomCode: room.roomCode,
-        connected: false,
-      });
+      room.handleSeatDisconnected(seat);
     }
     if (room.isEmpty) {
       room.dispose();

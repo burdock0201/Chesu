@@ -5,7 +5,6 @@ import {
   canBoardExpressPawn,
   canCaptureOccupant,
   canKingProduceWithQueen,
-  findSymmetricPartnerPawn,
   getBigfootPathSquares,
   getCowboyShotTargets,
   getEligibleAugmentTargets,
@@ -1152,6 +1151,17 @@ export function reduceGameState(
     return { ok: true, state, events };
   }
 
+  if (action.type === 'DISCONNECT_FORFEIT') {
+    const winner = opponentOf(action.loser);
+    state.phase = 'GAME_OVER';
+    state.pendingDraft = null;
+    state.activeChain = null;
+    state.result = { winner, reason: 'DISCONNECT_FORFEIT' };
+    state.version += 1;
+    emit({ type: 'GAME_ENDED', winner, reason: 'DISCONNECT_FORFEIT' });
+    return { ok: true, state, events };
+  }
+
   if (action.type === 'OFFER_DRAW') {
     if (state.phase !== 'MAIN_TURN') {
       return { ok: false, error: 'Cannot offer draw right now' };
@@ -1364,18 +1374,46 @@ export function reduceGameState(
       return { ok: false, error: 'Target piece cannot receive this augment' };
     }
 
+    let secondaryTarget: PieceEntity | null = null;
+    if (def.symmetricPair) {
+      const otherEligibleIds = getEligibleAugmentTargets(state, action.actor, def.id).filter(
+        (id) => id !== target.id
+      );
+      if (action.secondaryTargetPieceId !== undefined) {
+        const candidate = state.pieces[action.secondaryTargetPieceId];
+        if (!candidate || candidate.square === null) {
+          return { ok: false, error: 'Secondary target piece not on board' };
+        }
+        if (candidate.owner !== action.actor) {
+          return { ok: false, error: 'Cannot augment opponent piece' };
+        }
+        if (candidate.id === target.id) {
+          return { ok: false, error: 'Secondary target must differ from primary target' };
+        }
+        if (def.pieceType && candidate.type !== def.pieceType) {
+          return { ok: false, error: `Augment requires piece type ${def.pieceType}` };
+        }
+        if (candidate.augment !== null) {
+          return { ok: false, error: 'Secondary target already has an augment' };
+        }
+        if (def.canApply && !def.canApply(state, candidate, 1)) {
+          return { ok: false, error: 'Secondary target cannot receive this augment' };
+        }
+        secondaryTarget = candidate;
+      } else if (otherEligibleIds.length > 0) {
+        return { ok: false, error: 'Second pawn target required for this augment' };
+      }
+    }
+
     const targetSq = target.square;
     target.augment = { augmentId: def.id, level: 1 };
     def.onEquip?.(ctx, target, 1, action.sacrificePieceId);
 
     const affectedPieceIds: PieceId[] = [target.id];
-    if (def.symmetricPair) {
-      const partner = findSymmetricPartnerPawn(state, target);
-      if (partner && (!def.canApply || def.canApply(state, partner, 1))) {
-        partner.augment = { augmentId: def.id, level: 1 };
-        def.onEquip?.(ctx, partner, 1);
-        affectedPieceIds.push(partner.id);
-      }
+    if (secondaryTarget) {
+      secondaryTarget.augment = { augmentId: def.id, level: 1 };
+      def.onEquip?.(ctx, secondaryTarget, 1);
+      affectedPieceIds.push(secondaryTarget.id);
     }
 
     const mode = getGameMode(state.modeId);

@@ -6,8 +6,8 @@ import type {
   GameState,
 } from '@chesu/engine';
 
-export const PROTOCOL_VERSION = 3;
-export const CLIENT_VERSION = '0.1.3';
+export const PROTOCOL_VERSION = 4;
+export const CLIENT_VERSION = '0.2.0';
 export const DEFAULT_SERVER_URL = 'wss://chesu-server-production.up.railway.app';
 
 export type TimeControlId = 'unlimited' | '10+0' | '5+3' | '3+2';
@@ -44,9 +44,26 @@ export interface CommittedEnvelope {
   serverTimeMs: number;
 }
 
+export type AvatarPieceType = 'P' | 'N' | 'B' | 'R' | 'Q' | 'K';
+
+export interface PlayerAvatar {
+  kind: 'piece' | 'image';
+  pieceType?: AvatarPieceType;
+  dataUrl?: string;
+}
+
 export interface PlayerProfile {
   name: string;
   rating: number;
+  avatar?: PlayerAvatar;
+}
+
+export interface ChatMessage {
+  id: string;
+  author: string;
+  seat: Color;
+  text: string;
+  timestampMs: number;
 }
 
 export interface RoomPlayersInfo {
@@ -107,6 +124,11 @@ export type ClientMessage =
       roomCode: string;
     }
   | {
+      type: 'CHAT_SEND';
+      roomCode: string;
+      text: string;
+    }
+  | {
       type: 'PING';
       clientTimeMs: number;
     };
@@ -148,6 +170,7 @@ export type ServerMessage =
       clocks: ClockSnapshot;
       version: number;
       players: RoomPlayersInfo;
+      voteDeadlineAtMs?: number | null;
     }
   | {
       type: 'ENVELOPE_COMMITTED';
@@ -158,6 +181,7 @@ export type ServerMessage =
   | {
       type: 'STATE_HYDRATE';
       roomCode: string;
+      modeId: string;
       seat: Color;
       timeControlId: TimeControlId;
       state: GameState;
@@ -166,6 +190,9 @@ export type ServerMessage =
       missedEnvelopes?: CommittedEnvelope[];
       actionLog?: AuthoritativeAction[];
       players: RoomPlayersInfo;
+      chatHistory?: ChatMessage[];
+      voteDeadlineAtMs?: number | null;
+      opponentGraceEndsAtMs?: number | null;
     }
   | {
       type: 'COMMAND_REJECTED';
@@ -177,6 +204,12 @@ export type ServerMessage =
       type: 'OPPONENT_STATUS';
       roomCode: string;
       connected: boolean;
+      graceEndsAtMs?: number | null;
+    }
+  | {
+      type: 'CHAT_MESSAGE';
+      roomCode: string;
+      message: ChatMessage;
     }
   | {
       type: 'REMATCH_STATUS';

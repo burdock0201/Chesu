@@ -1282,9 +1282,9 @@ const QUEEN_CHARM: AugmentDefinition = {
 
 const KING_NECROMANCER: AugmentDefinition = {
   id: KING_NECROMANCER_ID,
-  version: 2,
+  version: 3,
   scope: 'PIECE',
-  tier: 'GOLD',
+  tier: 'PRISM',
   pieceType: 'K',
   symmetricPair: false,
   name: '네크로맨서',
@@ -1293,14 +1293,14 @@ const KING_NECROMANCER: AugmentDefinition = {
 };
 
 // =========================================================================
-// PRISM TIER PERSONAL AUGMENTS (5)
+// PRISM TIER PERSONAL AUGMENTS (5) / KNIGHT BIGFOOT (GOLD)
 // =========================================================================
 
 const KNIGHT_BIGFOOT: AugmentDefinition = {
   id: KNIGHT_BIGFOOT_ID,
-  version: 3,
+  version: 4,
   scope: 'PIECE',
-  tier: 'PRISM',
+  tier: 'GOLD',
   pieceType: 'N',
   symmetricPair: false,
   name: '빅풋',

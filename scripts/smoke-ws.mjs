@@ -75,6 +75,7 @@ async function main() {
         protocolVersion: PROTOCOL_VERSION,
         rulesetHash,
         sessionId: 'session-w',
+        profile: { name: 'WHITE_ONE', rating: 1210, avatar: { kind: 'piece', pieceType: 'N' } },
       })
     );
     c2.ws.send(
@@ -84,6 +85,7 @@ async function main() {
         protocolVersion: PROTOCOL_VERSION,
         rulesetHash,
         sessionId: 'session-b',
+        profile: { name: 'BLACK_TWO', rating: 1190, avatar: { kind: 'piece', pieceType: 'Q' } },
       })
     );
     await c1.waitFor((m) => m.type === 'HELLO_OK', 'c1 HELLO_OK');
@@ -150,11 +152,15 @@ async function main() {
       K: 'w-K-e1',
     };
     const targetPieceId = targetByType[offer0.targetPieceType ?? 'P'] ?? 'w-P-a2';
+    const isFreePairPawn =
+      offer0.targetPieceType === 'P' && offer0.augmentId !== 'pawn-suicide';
+    const secondaryTargetPieceId = isFreePairPawn ? 'w-P-f2' : undefined;
 
     sendCmd(c1, 2, {
       type: 'PICK_AUGMENT',
       choiceIndex: 0,
       targetPieceId,
+      secondaryTargetPieceId,
     });
     const d3 = await c1.waitFor((m) => m.type === 'ENVELOPE_COMMITTED' && m.envelope.version === 3);
     await c2.waitFor((m) => m.type === 'ENVELOPE_COMMITTED' && m.envelope.version === 3);
@@ -163,9 +169,7 @@ async function main() {
         (e) =>
           e.type === 'AUGMENT_APPLIED' &&
           e.targetPieceIds.includes(targetPieceId) &&
-          (offer0.targetPieceType === 'P' && offer0.augmentId !== 'pawn-suicide'
-            ? e.targetPieceIds.includes('w-P-h2')
-            : true) &&
+          (isFreePairPawn ? e.targetPieceIds.includes('w-P-f2') : true) &&
           e.consumedTurn === false
       )
     );
@@ -179,8 +183,16 @@ async function main() {
     await c1.waitFor((m) => m.type === 'ENVELOPE_COMMITTED' && m.envelope.version === 4);
     await c2.waitFor((m) => m.type === 'ENVELOPE_COMMITTED' && m.envelope.version === 4);
     console.log(
-      `[smoke:ws] Verified W->B shared-tier (${wDraftOpened.tier}) opening draft & PASS_DRAFT (${offer0.augmentId} -> ${targetPieceId})`
+      `[smoke:ws] Verified W->B shared-tier (${wDraftOpened.tier}) opening draft & PASS_DRAFT (${offer0.augmentId} -> ${targetPieceId}${secondaryTargetPieceId ? `+${secondaryTargetPieceId}` : ''})`
     );
+
+    // 4b. Verify CHAT_SEND broadcasts CHAT_MESSAGE cleanly
+    c1.ws.send(JSON.stringify({ type: 'CHAT_SEND', roomCode, text: '안녕하세요!' }));
+    const chat1 = await c1.waitFor((m) => m.type === 'CHAT_MESSAGE');
+    const chat2 = await c2.waitFor((m) => m.type === 'CHAT_MESSAGE');
+    assert.equal(chat1.message.text, '안녕하세요!');
+    assert.equal(chat2.message.author, 'WHITE_ONE');
+    console.log('[smoke:ws] Verified in-game CHAT_SEND -> CHAT_MESSAGE broadcast');
 
     const sendMove = (client, ackId, pieceId, toAlg) => {
       sendCmd(client, ackId, {
@@ -199,9 +211,10 @@ async function main() {
     await c1.waitFor((m) => m.type === 'ENVELOPE_COMMITTED' && m.envelope.version === 6);
     await c2.waitFor((m) => m.type === 'ENVELOPE_COMMITTED' && m.envelope.version === 6);
 
-    // 6. Test disconnect + reconnect with lastVersion = 6 while c1 plays Qh5 (v=7)
+    // 6. Test disconnect + grace timestamp + reconnect with lastVersion = 6 while c1 plays Qh5 (v=7)
     c2.ws.close();
-    await c1.waitFor((m) => m.type === 'OPPONENT_STATUS' && m.connected === false);
+    const oppDrop = await c1.waitFor((m) => m.type === 'OPPONENT_STATUS' && m.connected === false);
+    assert.ok(typeof oppDrop.graceEndsAtMs === 'number' && oppDrop.graceEndsAtMs > Date.now());
 
     sendMove(c1, 4, 'w-Q-d1', 'h5');
     await c1.waitFor((m) => m.type === 'ENVELOPE_COMMITTED' && m.envelope.version === 7);
@@ -227,10 +240,13 @@ async function main() {
     );
     const hydrated = await c2Re.waitFor((m) => m.type === 'STATE_HYDRATE');
     assert.equal(hydrated.version, 7);
+    assert.equal(hydrated.modeId, 'classic-king-capture');
+    assert.equal(hydrated.players.wProfile?.avatar?.pieceType, 'N');
+    assert.equal(hydrated.chatHistory?.length, 1);
     assert.equal(hydrated.missedEnvelopes?.length, 1);
     assert.equal(hydrated.missedEnvelopes[0].version, 7);
     assert.equal(hydrated.actionLog?.length, 7);
-    console.log('[smoke:ws] Verified lossless reconnect STATE_HYDRATE with actionLog');
+    console.log('[smoke:ws] Verified lossless reconnect STATE_HYDRATE with chatHistory & avatars');
 
     // Finish with direct King capture!
     sendMove(c2Re, 4, 'b-N-b8', 'c6');
